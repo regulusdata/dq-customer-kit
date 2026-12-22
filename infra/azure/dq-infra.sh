@@ -133,7 +133,7 @@ load_config() {
   SHARED_ACR_ID="${SHARED_ACR_ID:-}"
   MIGRATION_ROLE="${MIGRATION_ROLE:-none}"
   MIGRATION_STORAGE_ACCOUNT_ID="${MIGRATION_STORAGE_ACCOUNT_ID:-}"
-  APP_IDENTITY_DEPLOYS="${APP_IDENTITY_DEPLOYS:-no}"
+  APP_IDENTITY_DEPLOYS="${APP_IDENTITY_DEPLOYS:-yes}"
   FOUNDRY_ACCOUNT_ID="${FOUNDRY_ACCOUNT_ID:-}"
   FOUNDRY_DEPLOYMENT_NAME="${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
   DEPLOY_FOUNDRY="${DEPLOY_FOUNDRY:-yes}"
@@ -276,10 +276,11 @@ questionnaire() {
 
   step "Application"
   ask APP_REGISTRATION_CLIENT_ID "Client ID of the Entra app registration for DQ sign-in"
-  # Image pipeline access is granted after the install (POST-INSTALL, 5a), once
-  # the identity that runs the pipeline exists. APP_IDENTITY_DEPLOYS=yes or
-  # PIPELINE_PRINCIPAL_ID in the answer file still let the install grant it.
-  APP_IDENTITY_DEPLOYS="no"
+  # The app identity created by this install also runs the image pipeline: it
+  # gets AcrPush on the shared registry, Contributor on the app and migration job
+  # and Reader on the resource group. Opt out with APP_IDENTITY_DEPLOYS=no in the
+  # answer file (then grant a pipeline identity yourself, POST-INSTALL 5a).
+  APP_IDENTITY_DEPLOYS="yes"
   ask USER_SYNC_CRON "User/group sync schedule (UTC cron)" "0 2 * * *"
 
 
@@ -636,7 +637,7 @@ EOF
 EOF
   else
     cat <<EOF
-  4. Image pipeline access (POST-INSTALL, "5a. Pipeline access and service connection"):
+  4. Image pipeline access (APP_IDENTITY_DEPLOYS=no; POST-INSTALL, "5a. Service connection", part 1):
        give the identity that runs the pipeline (e.g. $(out identityName),
        object ID $(out identityPrincipalId)) AcrPush on $(out acrName), Contributor on
        $(out containerAppName) and $(out migrationJobName), Reader on $RESOURCE_GROUP;
@@ -692,7 +693,7 @@ cmd_deploy() {
   if [[ -n "$FOUNDRY_ACCOUNT_ID" ]]; then info "AI Foundry      : ${FOUNDRY_ACCOUNT_ID##*/} (model $FOUNDRY_DEPLOYMENT_NAME)"
   else info "AI Foundry      : not used"; fi
   if [[ "$APP_IDENTITY_DEPLOYS" == "yes" ]]; then info "Pipeline access : app identity (AcrPush, Contributor on the app and job)"
-  else info "Pipeline access : granted after the install (POST-INSTALL, 5a)"; fi
+  else info "Pipeline access : not granted (APP_IDENTITY_DEPLOYS=no; POST-INSTALL 5a)"; fi
   confirm "Continue?" || die "Aborted."
 
   register_providers

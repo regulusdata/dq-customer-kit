@@ -116,18 +116,19 @@ GRANT CREATE, CONNECT ON DATABASE postgres TO dataquality_uami_role;
 
 ## 5. Azure DevOps image pipeline
 
-### 5a. Pipeline access and service connection
+### 5a. Service connection
 
-The install does not give any identity pipeline rights. Do it now, for the
-identity the service connection will use: in DEV usually the app identity
-`<Identity>` (object ID `<Identity object ID>`); in QA/PROD preferably a
-separate pipeline identity.
+The install has already given the app identity `<Identity>` what the pipeline
+needs: `AcrPush` on the shared registry, `Contributor` on the app and the
+migration job, `Reader` on the resource group. Only the service connection is
+left (**2.** below).
 
-**1. Access** (as Owner, or User Access Administrator, on the resource group
-and the shared resource group):
+**1. Access: only with a separate pipeline identity** (`APP_IDENTITY_DEPLOYS=no`
+in the answer file). Grant it yourself, as Owner or User Access Administrator
+on the resource group and the shared resource group:
 
 ```bash
-PRINCIPAL=<Identity object ID>      # or the pipeline identity's object ID
+PRINCIPAL=<pipeline identity's object ID>
 RG=<resource group>                 # this environment
 SHARED_RG=<shared resource group>
 
@@ -144,8 +145,7 @@ grant Contributor "$JOB_ID"   # ...and to the migration job
 grant Reader      "$RG_ID"    # find the resources
 ```
 
-A re-run of the install keeps these assignments. Rebuilding the environment
-creates a new app identity: repeat this section.
+A re-run of the install keeps these assignments.
 
 **2. Service connection:**
 

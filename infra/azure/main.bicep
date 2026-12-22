@@ -85,8 +85,8 @@ param maxReplicas int = 20
 param userSyncCron string = '0 2 * * *'
 @description('Optional: object ID of a separate DevOps pipeline identity that deploys images')
 param pipelinePrincipalId string = ''
-@description('The app identity also runs the image pipeline (DEV): AcrPush, update the app and migration job')
-param appIdentityDeploys bool = false
+@description('The app identity also runs the image pipeline: AcrPush, update the app and migration job (default true)')
+param appIdentityDeploys bool = true
 
 // ── Shared resources (made once per client by shared.bicep) ─────────────────
 @description('Resource ID of the shared Container Registry')
@@ -763,7 +763,7 @@ resource migrationJob 'Microsoft.App/jobs@2024-03-01' = {
   ]
 }
 
-// ── Optional: the app identity also runs the image pipeline (DEV) ───────────
+// ── The app identity also runs the image pipeline (default; off with APP_IDENTITY_DEPLOYS=no) ─
 // The DevOps service connection federates to this identity. AcrPush on the
 // shared registry comes from shared-access; Contributor on the app is above.
 resource readerForAppDeploy 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (appIdentityDeploys) {
