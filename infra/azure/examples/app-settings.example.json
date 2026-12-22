@@ -1,0 +1,18 @@
+{
+  "_comment": "Non-secret DQ app settings. Keys starting with '_' and empty values are ignored. Infrastructure values (PG_*, AZURE_TENANT_ID, URLs, identity IDs, ENVIRONMENT, AZURE_FOUNDRY_ENDPOINT, queues) are set automatically and override anything here. Secrets are asked for by dq-infra.sh and stored in Key Vault.",
+
+  "datasource_name": "databricks",
+  "environments": "['Dev', 'QA', 'Prod']",
+
+  "AZURE_SERVICE_PRINCIPAL_ID": "<object id of the DQ service principal>",
+  "AZURE_ACCOUNT_SCOPE": "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default",
+
+  "SERVICENOW_INSTANCE_URL": "https://<instance>.service-now.com",
+  "SERVICENOW_USERNAME": "<servicenow user>",
+
+  "_mail": "E-mail notifications (Microsoft 365): the shared mailbox the app sends from. Leave empty until the client's admin has granted the app send rights (POST-INSTALL, E-mail notifications). Not on Microsoft 365: see the SMTP part of that section.",
+  "MAIL_SENDER": "",
+
+  "VITE_DATABRICKS_SCOPE": "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default",
+  "VITE_ADMIN_ROLES": "Admin"
+}

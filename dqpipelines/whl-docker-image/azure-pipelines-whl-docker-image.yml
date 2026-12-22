@@ -1,0 +1,384 @@
+# pipeline name azure-pipelines-whl-docker-image.yml
+#
+# Downloads a DQ app release from GitHub (regulusdata/dq-packages), builds the
+# Docker image, pushes it to ACR and updates the Container App.
+#
+# Release formats supported:
+#   - NEW (1.0.987+): one offline bundle per Python version
+#       dq_app-<ver>-cp3XX-manylinux_2_28_x86_64.zip  + SHA256SUMS
+#     The bundle matching the base image's Python is selected automatically,
+#     verified against SHA256SUMS and installed offline (--no-index).
+#   - OLD (<= 1.0.986): a single .whl; dependencies are installed from PyPI.
+#
+# wheelversion variable: "latest" (or empty) or a version like 1.0.987.
+# Pre-releases are only picked by "latest" when includePrerelease = true.
+#
+# Agent: Microsoft-hosted ubuntu-latest by default. Set useHostedAgent = false
+# (+ poolName/agentName) when the customer's ACR / Container App is only
+# reachable from their private network.
+
+parameters:
+  - name: serviceConnection
+    type: string
+  - name: variableGroupName
+    type: string
+  - name: useHostedAgent
+    displayName: 'Run on Microsoft-hosted agent (ubuntu-latest) instead of a self-hosted pool'
+    type: boolean
+    default: true
+  - name: poolName
+    displayName: 'Self-hosted pool (only when useHostedAgent = false)'
+    type: string
+    default: ''
+  - name: agentName
+    displayName: 'Self-hosted agent name (only when useHostedAgent = false)'
+    type: string
+    default: ''
+  - name: includePrerelease
+    displayName: 'Allow "latest" to pick a pre-release'
+    type: boolean
+    default: false
+
+variables:
+  - group: ${{ parameters.variableGroupName }}
+  - name: ACR_NAME
+    value: $(acrname)
+  - name: ACR_LOGIN_SERVER
+    value: $(acrloginservername)
+  - name: APP_IMAGE_NAME
+    value: $(appimagename)
+  - name: BASE_IMAGE
+    value: $(baseimage)
+  - name: BASE_IMAGE_REPO
+    value: $(baseimagerepository)
+  - name: BASE_IMAGE_TAG
+    value: $(baseimagetag)
+  - name: FALLBACK_BASE_IMAGE
+    value: $(fallbackbaseimage)
+  - name: WHEEL_VERSION
+    value: $(wheelversion)
+  - name: AZURE_SERVICE_CONNECTION
+    value: ${{ parameters.serviceConnection }}
+  - name: AZURE_RESOURCE_GROUP
+    value: $(resourcegroupname)
+  - name: CONTAINER_APP_NAME
+    value: $(containerappname)
+
+stages:
+  - stage: BuildAndPush
+    displayName: 'Build and push app image'
+    jobs:
+      - job: Build
+        displayName: 'Build and push Docker image to ACR'
+        pool:
+          ${{ if eq(parameters.useHostedAgent, true) }}:
+            vmImage: ubuntu-latest
+          ${{ else }}:
+            name: ${{ parameters.poolName }}
+            demands:
+              - agent.name -equals ${{ parameters.agentName }}
+        steps:
+          - checkout: self
+            persistCredentials: true
+
+          # ── Step 1: Check if hardened image exists in ACR, fallback if not ─
+          - task: AzureCLI@2
+            name: GetBaseImageDigest
+            displayName: 'Resolve base image — hardened or fallback'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                set -e
+
+                REPO="$(BASE_IMAGE_REPO)"
+                TAG="$(BASE_IMAGE_TAG)"
+                FALLBACK="$(FALLBACK_BASE_IMAGE)"
+
+                echo "🔍 Checking ACR for hardened image: $(ACR_NAME)/$REPO:$TAG ..."
+
+                BASE_DIGEST=$(az acr repository show-manifests \
+                  --name $(ACR_NAME) \
+                  --repository "$REPO" \
+                  --query "[?contains(tags, '$TAG')].digest" \
+                  --output tsv 2>/dev/null || echo "")
+
+                if [ -n "$BASE_DIGEST" ]; then
+                  RESOLVED_BASE_IMAGE="$(ACR_LOGIN_SERVER)/${REPO}:${TAG}"
+                  echo "✅ Hardened image found in ACR: $RESOLVED_BASE_IMAGE"
+                  echo "   Digest: $BASE_DIGEST"
+                else
+                  RESOLVED_BASE_IMAGE="$FALLBACK"
+                  BASE_DIGEST="fallback"
+                  echo "⚠️  Hardened image NOT found in ACR"
+                  echo "   Falling back to: $FALLBACK"
+                fi
+
+                echo "##vso[task.setvariable variable=RESOLVED_BASE_IMAGE;isOutput=true]$RESOLVED_BASE_IMAGE"
+                echo "##vso[task.setvariable variable=BASE_IMAGE_DIGEST;isOutput=true]$BASE_DIGEST"
+
+          # ── Step 2: Detect Python version + glibc in the base image ───────
+          - task: AzureCLI@2
+            name: DetectPython
+            displayName: 'Detect Python version in base image'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                set -euo pipefail
+
+                IMG='$(GetBaseImageDigest.RESOLVED_BASE_IMAGE)'
+                az acr login --name $(ACR_NAME)
+
+                echo "🔍 Inspecting $IMG ..."
+                OUT=$(docker run --rm --entrypoint python3 "$IMG" -c \
+                  "import sys,platform; l=platform.libc_ver(); print('cp%d%d' % sys.version_info[:2], l[0] or 'none', l[1] or '0')")
+                read -r PY_TAG LIBC LIBC_VER <<< "$OUT"
+                echo "🐍 Base image: Python $PY_TAG, libc $LIBC $LIBC_VER"
+
+                if [ "$LIBC" != "glibc" ] || [ "$(printf '%s\n' 2.28 "$LIBC_VER" | sort -V | head -1)" != "2.28" ]; then
+                  echo "❌ Base image needs glibc 2.28+ (found $LIBC $LIBC_VER). Alpine/musl images are not supported."
+                  exit 1
+                fi
+
+                echo "##vso[task.setvariable variable=PY_TAG;isOutput=true]$PY_TAG"
+
+          # ── Step 3: Find the release asset for that Python version ────────
+          - task: Bash@3
+            name: GetWheelUrlAndVersion
+            displayName: 'Find release asset on GitHub'
+            env:
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+              WANT_VERSION: $(WHEEL_VERSION)
+              PY_TAG: $(DetectPython.PY_TAG)
+              INCLUDE_PRERELEASE: ${{ parameters.includePrerelease }}
+            inputs:
+              targetType: 'inline'
+              script: |
+                set -euo pipefail
+
+                python3 - <<'PY'
+                import json, os, re, sys, urllib.request, urllib.error
+                from datetime import datetime, timezone
+
+                REPO = "regulusdata/dq-packages"
+                want = os.environ.get("WANT_VERSION", "").strip()
+                py   = os.environ["PY_TAG"]
+                pre  = os.environ.get("INCLUDE_PRERELEASE", "").lower() == "true"
+
+                def api(path):
+                    req = urllib.request.Request(
+                        f"https://api.github.com/repos/{REPO}/{path}",
+                        headers={"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+                                 "Accept": "application/vnd.github+json"})
+                    try:
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            return json.load(r)
+                    except urllib.error.HTTPError as e:
+                        if e.code == 404:
+                            return None
+                        raise
+
+                if want in ("", "latest"):
+                    print(f"🔎 Fetching LATEST release (pre-releases {'included' if pre else 'excluded'})...")
+                    if pre:
+                        rels = [r for r in (api("releases?per_page=50") or []) if not r["draft"]]
+                        rel = rels[0] if rels else None
+                    else:
+                        rel = api("releases/latest")   # exactly the release marked "Latest" on GitHub
+                    if not rel:
+                        sys.exit("❌ No releases found in " + REPO)
+                else:
+                    v = want[1:] if want.startswith("v") else want
+                    print(f"🔎 Fetching release {v} ...")
+                    rel = api(f"releases/tags/{v}") or api(f"releases/tags/v{v}")
+                    if not rel:
+                        sys.exit(f"❌ Release '{want}' not found in {REPO}. Check the wheelversion variable.")
+
+                tag    = rel["tag_name"]
+                assets = {a["name"]: a for a in rel["assets"]}
+                zips   = [n for n in assets if n.startswith("dq_app-") and n.endswith(".zip")]
+                match  = [n for n in zips if f"-{py}-" in n]
+                sums_url = ""
+
+                if match:
+                    kind, name = "bundle", match[0]
+                    if "SHA256SUMS" not in assets:
+                        sys.exit(f"❌ Release {tag} has no SHA256SUMS")
+                    sums_url = assets["SHA256SUMS"]["url"]
+                    version = name.split("-")[1]
+                elif zips:
+                    sys.exit(f"❌ Release {tag} has no bundle for {py}. Available: {zips}. "
+                             "Use a base image with a supported Python version.")
+                else:
+                    whl = [n for n in assets if n.endswith(".whl")]
+                    if not whl:
+                        sys.exit(f"❌ Release {tag} has no bundle and no .whl. Assets: {sorted(assets)}")
+                    kind, name = "wheel", whl[0]
+                    m = re.match(r"^[^-]+-([^-]+)-", name)
+                    if not m:
+                        sys.exit(f"❌ Unable to extract version from {name}")
+                    version = m.group(1)
+
+                print(f"🔗 Release tag   : {tag}{' (pre-release)' if rel['prerelease'] else ''}")
+                print(f"📦 Asset         : {name} [{kind}]")
+                print(f"🏷  App version   : {version}")
+
+                out = {
+                    "ASSET_KIND": kind,
+                    "WHL_FILE": name,
+                    "WHL_URL": assets[name]["url"],
+                    "SUMS_URL": sums_url,
+                    "APP_VERSION": version,
+                    "BUILD_TIMESTAMP": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                for k, val in out.items():
+                    print(f"##vso[task.setvariable variable={k};isOutput=true]{val}")
+                PY
+
+                GIT_COMMIT=$(git rev-parse --short HEAD || echo "unknown")
+                echo "##vso[task.setvariable variable=GIT_COMMIT;isOutput=true]$GIT_COMMIT"
+
+          # ── Step 4: Download, verify, build and push Docker image ─────────
+          - task: AzureCLI@2
+            name: DockerBuildPush
+            displayName: 'Docker build and push to ACR'
+            env:
+              GITHUB_TOKEN: $(GITHUB_TOKEN)
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                set -euo pipefail
+
+                ASSET_KIND='$(GetWheelUrlAndVersion.ASSET_KIND)'
+                WHL_URL='$(GetWheelUrlAndVersion.WHL_URL)'
+                WHL_FILE='$(GetWheelUrlAndVersion.WHL_FILE)'
+                SUMS_URL='$(GetWheelUrlAndVersion.SUMS_URL)'
+                APP_VERSION='$(GetWheelUrlAndVersion.APP_VERSION)'
+                BUILD_TIMESTAMP='$(GetWheelUrlAndVersion.BUILD_TIMESTAMP)'
+                GIT_COMMIT='$(GetWheelUrlAndVersion.GIT_COMMIT)'
+                RESOLVED_BASE_IMAGE='$(GetBaseImageDigest.RESOLVED_BASE_IMAGE)'
+                BASE_IMAGE_DIGEST='$(GetBaseImageDigest.BASE_IMAGE_DIGEST)'
+
+                echo "📦 App version    : $APP_VERSION ($ASSET_KIND)"
+                echo "🐳 Base image     : $RESOLVED_BASE_IMAGE"
+                echo "🔑 Base digest    : $BASE_IMAGE_DIGEST"
+                echo "⏱  Build time     : $BUILD_TIMESTAMP"
+                echo "🔀 Git commit     : $GIT_COMMIT"
+
+                CTX=dqpipelines/whl-docker-image
+                TMP=$(mktemp -d)
+                rm -rf "$CTX/wheels" && mkdir -p "$CTX/wheels"
+
+                dl() {
+                  curl -L --fail -sS \
+                    -H "Authorization: Bearer $GITHUB_TOKEN" \
+                    -H "Accept: application/octet-stream" \
+                    "$1" -o "$2"
+                }
+
+                if [ "$ASSET_KIND" = "bundle" ]; then
+                  echo "⬇️  Downloading bundle: $WHL_FILE"
+                  dl "$WHL_URL"  "$TMP/$WHL_FILE"
+                  dl "$SUMS_URL" "$TMP/SHA256SUMS"
+                  (cd "$TMP" && awk -v f="$WHL_FILE" '$2==f' SHA256SUMS | sha256sum -c -) \
+                    || { echo "❌ Checksum mismatch for $WHL_FILE"; exit 1; }
+                  python3 -m zipfile -e "$TMP/$WHL_FILE" "$TMP/bundle"
+                  mv "$TMP/bundle/wheels/"* "$CTX/wheels/"
+                  PIP_OFFLINE="--no-index"
+                  echo "✅ Bundle verified: $(ls "$CTX/wheels" | wc -l) wheels"
+                else
+                  echo "⬇️  Downloading wheel (old format): $WHL_FILE"
+                  dl "$WHL_URL" "$CTX/wheels/$WHL_FILE"
+                  head -c2 "$CTX/wheels/$WHL_FILE" | grep -q "PK" \
+                    || { echo "❌ Downloaded file is not a valid wheel"; exit 1; }
+                  PIP_OFFLINE=""   # old release: dependencies come from PyPI
+                  echo "✅ Wheel downloaded and verified"
+                fi
+                rm -rf "$TMP"
+
+                # Login to ACR
+                az acr login --name $(ACR_NAME)
+
+                IMAGE_TAG="${APP_VERSION}"
+                FULL_IMAGE_NAME="$(ACR_LOGIN_SERVER)/$(APP_IMAGE_NAME):${IMAGE_TAG}"
+
+                echo "🏗  Building Docker image: $FULL_IMAGE_NAME"
+                docker build \
+                  --network=host \
+                  -f "$CTX/Dockerfile" \
+                  --build-arg BASE_IMAGE="$RESOLVED_BASE_IMAGE" \
+                  --build-arg APP_VERSION="${APP_VERSION}" \
+                  --build-arg PIP_OFFLINE="${PIP_OFFLINE}" \
+                  --build-arg BUILD_TIMESTAMP="${BUILD_TIMESTAMP}" \
+                  --build-arg GIT_COMMIT="${GIT_COMMIT}" \
+                  --build-arg BASE_IMAGE_DIGEST="${BASE_IMAGE_DIGEST}" \
+                  -t "$FULL_IMAGE_NAME" \
+                  "$CTX"
+
+                echo "⬆️  Pushing image: $FULL_IMAGE_NAME"
+                docker push "$FULL_IMAGE_NAME"
+
+                echo "✅ Image pushed: $FULL_IMAGE_NAME"
+                echo "##vso[task.setvariable variable=FULL_IMAGE_NAME;isOutput=true]$FULL_IMAGE_NAME"
+
+  # ── Stage 2: Deploy to Container App ─────────────────────────────────────
+  - stage: DeployContainerApp
+    displayName: 'Update Azure Container App'
+    dependsOn: BuildAndPush
+    variables:
+      APP_VERSION: $[ stageDependencies.BuildAndPush.Build.outputs['GetWheelUrlAndVersion.APP_VERSION'] ]
+      FULL_IMAGE_NAME: $[ stageDependencies.BuildAndPush.Build.outputs['DockerBuildPush.FULL_IMAGE_NAME'] ]
+    jobs:
+      - job: Deploy
+        displayName: 'Update Container App to new image'
+        pool:
+          ${{ if eq(parameters.useHostedAgent, true) }}:
+            vmImage: ubuntu-latest
+          ${{ else }}:
+            name: ${{ parameters.poolName }}
+            demands:
+              - agent.name -equals ${{ parameters.agentName }}
+        steps:
+          - task: AzureCLI@2
+            displayName: 'Update Azure Container App image'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                set -e
+
+                APP_VERSION="$(APP_VERSION)"
+                FULL_IMAGE_NAME="$(FULL_IMAGE_NAME)"
+
+                if [ -z "$APP_VERSION" ]; then
+                  echo "❌ APP_VERSION is empty — cross-stage variable not passed correctly"
+                  exit 1
+                fi
+
+                echo "🏷  App version : $APP_VERSION"
+                echo "🐳 Image       : $FULL_IMAGE_NAME"
+                echo "📦 Updating Container App: $(CONTAINER_APP_NAME)"
+
+                az containerapp update \
+                  --name $(CONTAINER_APP_NAME) \
+                  --resource-group $(AZURE_RESOURCE_GROUP) \
+                  --image "$FULL_IMAGE_NAME"
+
+                echo "✅ Container App updated to: $FULL_IMAGE_NAME"
+
+                # Keep the database migration job (dq-infra installs: db-migration-<env>) on the same image.
+                for JOB in $(az containerapp job list --resource-group $(AZURE_RESOURCE_GROUP) \
+                               --query "[?starts_with(name, 'db-migration')].name" -o tsv); do
+                  az containerapp job update \
+                    --name "$JOB" \
+                    --resource-group $(AZURE_RESOURCE_GROUP) \
+                    --image "$FULL_IMAGE_NAME" \
+                    --output none
+                  echo "✅ Migration job $JOB updated to: $FULL_IMAGE_NAME"
+                done

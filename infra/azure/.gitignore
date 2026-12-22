@@ -1,0 +1,5 @@
+# Per-client answers and outputs created by dq-infra.sh
+clients/
+# Compiled templates
+*.json
+!examples/*.json

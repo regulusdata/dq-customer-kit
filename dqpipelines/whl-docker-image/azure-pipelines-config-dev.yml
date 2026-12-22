@@ -1,0 +1,27 @@
+# DQ App image pipeline: settings for one environment (here: dev).
+# Copy this file per environment (azure-pipelines-config-qa.yml, ...-prod.yml).
+# Setup steps: readme.md in this folder.
+#
+# Commits never trigger this pipeline; run it manually or enable the schedule.
+trigger: none
+pr: none
+
+# Weekly rebuild (picks up the latest release and your latest base image).
+# Set "include" to your repo's default branch.
+# schedules:
+#   - cron: "0 2 * * 1"
+#     displayName: "Weekly rebuild"
+#     branches:
+#       include:
+#         - main
+#     always: true
+
+extends:
+  template: azure-pipelines-whl-docker-image.yml
+  parameters:
+    includePrerelease: false                        # only releases marked "Latest"
+    serviceConnection: '<service connection name>'  # readme step 2
+    variableGroupName: '<variable group name>'      # readme step 3
+    useHostedAgent: true                            # false = use your own agent below
+    poolName: '<agent pool>'                        # only when useHostedAgent: false
+    agentName: '<agent name>'                       # only when useHostedAgent: false
