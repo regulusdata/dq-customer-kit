@@ -28,7 +28,7 @@ There are two kinds of install, each in its own resource group:
 |---|---|
 | Resource group `rg-dq-<client>-<env>` | Everything below lives here. Deleting it removes the environment (the shared install is not touched) |
 | Virtual network *(new mode)* or 2 subnets in your VNet *(existing mode)* | Container Apps subnet + private endpoint subnet |
-| Managed identity `dataquality_uami_role_<env>` | App identity: pulls images, reads and writes Key Vault secrets, signs in to PostgreSQL as role `dataquality_uami_role` (no passwords; the role is created by your admin after the install). In DEV it can also run the image pipeline, once given access after the install (below) |
+| Managed identity `dataquality_uami_role_<env>` | App identity: pulls images, reads and writes Key Vault secrets, signs in to PostgreSQL as role `dataquality_uami_role` (no passwords; the role is created by your admin after the install). It also runs the image pipeline (below) |
 | Log Analytics workspace | App logs (or use your existing workspace) |
 | Container Apps environment (internal) | Private IP only |
 | Container App `dqapp-<env>` | The DQ application, scales 0–20 |
@@ -78,16 +78,19 @@ deployment name, default `claude-sonnet-4-6`).
 
 ### Image pipeline access
 
-The install does not ask about the image pipeline: the identity that runs it
-(in DEV usually the app's own managed identity, created by this install) gets
-its access **after** the install, together with the DevOps service connection
-(POST-INSTALL, "5a. Pipeline access and service connection"). It needs
-`AcrPush` on the shared registry, `Contributor` on the app and the migration
-job, and `Reader` on the resource group. Rebuilding an environment creates a
-new app identity, so both must be done again.
+Each environment install lets its own app identity run the image pipeline:
+the identity gets `AcrPush` on the shared registry, `Contributor` on the app
+and the migration job, and `Reader` on the resource group. There is no
+question to answer. After the install you only create the DevOps service
+connection to that identity (POST-INSTALL, "5a. Service connection"). The
+grants follow the identity the install creates, whatever its name; rebuilding
+an environment creates a new identity, so the service connection must be set
+up again.
 
-(Answer files may still set `APP_IDENTITY_DEPLOYS=yes` or
-`PIPELINE_PRINCIPAL_ID=<object id>` to have the install grant this instead.)
+Clients who deploy with a separate pipeline identity set
+`APP_IDENTITY_DEPLOYS=no` in `clients/<client>-<env>.env` (and optionally
+`PIPELINE_PRINCIPAL_ID=<object id>` to have the install grant that identity
+instead), then re-run the install.
 
 ## Before you start
 
@@ -229,14 +232,12 @@ checks) is in [POST-INSTALL.md](POST-INSTALL.md). In short:
    ```
    followed by your grant scripts for that role. Use the **object (principal)
    ID**, not the client ID.
-4. **Image pipeline access and DevOps service connection:** give the identity
-   that runs the pipeline (in DEV usually `dataquality_uami_role_<env>`) `AcrPush`
-   on the shared registry, `Contributor` on the app and the migration job and
-   `Reader` on the resource group, then create the service connection
-   (Azure Resource Manager → **Workload identity federation (manual)**) and
-   add its issuer and subject as a federated credential on that identity. Put
-   the connection name in the pipeline config (`serviceConnection`). Commands:
-   POST-INSTALL, "5a. Pipeline access and service connection".
+4. **DevOps service connection:** the install has already given the app
+   identity `dataquality_uami_role_<env>` the pipeline rights. Create the
+   service connection to it (Azure Resource Manager → **Workload identity
+   federation (manual)**) and add its issuer and subject as a federated
+   credential on that identity. Put the connection name in the pipeline config
+   (`serviceConnection`). Details: POST-INSTALL, "5a. Service connection".
 5. **Deploy the app image** with the DQ image pipeline, using the registry,
    Container App and resource group names shown at the end of the install.
 6. **Create the database objects** (once the app image is deployed, and again

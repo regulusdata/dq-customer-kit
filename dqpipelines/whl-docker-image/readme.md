@@ -18,7 +18,7 @@ Your source code is not needed: releases contain compiled packages only.
 | Needed | Where it comes from |
 |---|---|
 | The DQ environment (registry, Container App, managed identity) | The DQ installer: `infra/azure/README.md` |
-| Pipeline access for the identity the pipeline signs in as (normally the app's managed identity `dataquality_uami_role_<env>`) | `infra/azure/POST-INSTALL.md`, section 5a |
+| Pipeline access for the app's managed identity `dataquality_uami_role_<env>` | Granted by the installer (unless `APP_IDENTITY_DEPLOYS=no`; then `infra/azure/POST-INSTALL.md`, section 5a) |
 | A **GitHub token** that can read releases of `regulusdata/dq-packages` | Sent to you by the DQ team (read-only, with an expiry date) |
 | An Azure DevOps project where you may create repos, pipelines, service connections and variable groups | Your Azure DevOps admin |
 
@@ -139,7 +139,7 @@ variable group.
 | Message | Cause / fix |
 |---|---|
 | `AADSTS70021: No matching federated identity record` | Issuer or subject on the managed identity does not match the service connection (step 2.3). |
-| `AuthorizationFailed` on `acr` or `containerapp` | The identity has no pipeline access yet (POST-INSTALL 5a). Role assignments can take a few minutes. |
+| `AuthorizationFailed` on `acr` or `containerapp` | Role assignments can take a few minutes after the install: run again. If it persists, the install ran with `APP_IDENTITY_DEPLOYS=no` (POST-INSTALL 5a). |
 | GitHub `401` / `404`, or `No releases found` in *Find release asset* | Token missing, expired, or without access to `dq-packages`. |
 | `Release '<version>' not found` | `wheelversion` names a version that does not exist (or is a pre-release while `includePrerelease` is false). |
 | `Release <tag> has no bundle for cp3XX` | Your base image's Python version has no DQ build. The message lists the available ones: use a base image with one of those, or ask the DQ team. |
