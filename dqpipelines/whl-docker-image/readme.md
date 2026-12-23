@@ -8,7 +8,7 @@ DQ release (GitHub, regulusdata/dq-packages)        your Azure DevOps pipeline
   dq_app-<version>-cp3XX-...zip + SHA256SUMS  ──►  1. pick the base image (your hardened image, or a public fallback)
                                                     2. download the release that matches its Python, check SHA256SUMS
                                                     3. docker build, push to your registry
-                                                    4. update the Container App and the db-migration job
+                                                    4. update the Container App
 ```
 
 Your source code is not needed: releases contain compiled packages only.

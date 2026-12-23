@@ -371,14 +371,5 @@ stages:
                   --image "$FULL_IMAGE_NAME"
 
                 echo "✅ Container App updated to: $FULL_IMAGE_NAME"
-
-                # Keep the database migration job (dq-infra installs: db-migration-<env>) on the same image.
-                for JOB in $(az containerapp job list --resource-group $(AZURE_RESOURCE_GROUP) \
-                               --query "[?starts_with(name, 'db-migration')].name" -o tsv); do
-                  az containerapp job update \
-                    --name "$JOB" \
-                    --resource-group $(AZURE_RESOURCE_GROUP) \
-                    --image "$FULL_IMAGE_NAME" \
-                    --output none
-                  echo "✅ Migration job $JOB updated to: $FULL_IMAGE_NAME"
-                done
+                # The database migration job is not touched here: run
+                # ./dq-infra.sh migrate, which moves the job to the app's image first.

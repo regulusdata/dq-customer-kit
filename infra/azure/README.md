@@ -248,8 +248,8 @@ checks) is in [POST-INSTALL.md](POST-INSTALL.md). In short:
    This starts the `db-migration-<env>` job with the app's current image and waits for
    it to finish. Before the migrations it prepares the database: role
    `app_rls_user`, `BYPASSRLS` for the app role, the `pg_cron` extension and its
-   grants (step 3 must be done first). You can also start it from the portal: resource group →
-   `db-migration-<env>` → **Run now**.
+   grants (step 3 must be done first). The image pipeline does not run it; run this
+   command after each new image.
 
 ## Deploy the Claude model
 
