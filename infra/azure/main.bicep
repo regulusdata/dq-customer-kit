@@ -16,8 +16,9 @@ targetScope = 'resourceGroup'
 @maxLength(10)
 param clientName string
 
-@description('Environment. Used in every resource name so dev, test and prod stay apart.')
-@allowed(['dev', 'test', 'qa', 'uat', 'prod'])
+@description('Environment name, one of the shared install\'s environment list (e.g. dev, test, uat, prod). Used in every resource name so the environments stay apart.')
+@minLength(2)
+@maxLength(10)
 param environment string
 
 param location string = resourceGroup().location
@@ -92,16 +93,23 @@ param appIdentityDeploys bool = true
 @description('Resource ID of the shared Container Registry')
 param sharedAcrId string
 
-// Rule migration between environments (shared storage account + queues):
-// Rules move one step at a time: DEV -> QA, then QA -> PROD.
-// send   = DEV: sends to dq-migration-qa
-// relay  = QA: listens on dq-migration-qa and sends to dq-migration-prod
-// listen = PROD: listens on dq-migration-prod
+// Rule migration between environments (shared storage account + queues).
+// Rules move one step at a time along the shared install's environment list,
+// e.g. dev -> test -> prod. The installer sets the role from the position:
+// send   = first environment: sends to dq-migration-<next>
+// relay  = a middle environment: listens on dq-migration-<own name>, sends to dq-migration-<next>
+// listen = last environment: listens on dq-migration-<own name>
 // none   = no migration between environments
 @allowed(['send', 'relay', 'listen', 'none'])
 param migrationRole string = 'none'
 @description('send/relay/listen: resource ID of the shared storage account')
 param migrationStorageAccountId string = ''
+@description('send/relay: the next environment in the list; this one sends to dq-migration-<nextEnvironment>')
+param nextEnvironment string = ''
+
+@description('Stage the app runs as (its ENVIRONMENT setting): dev = rules are made here, qa = a middle environment, prod = the last one. Empty = the environment name.')
+@allowed(['', 'dev', 'qa', 'prod'])
+param appEnvironment string = ''
 
 // AI Foundry (the LLM that writes DQ rules): DEV only.
 @description('Resource ID of the shared AI Foundry account; empty = this environment does not use it')
@@ -207,9 +215,11 @@ var listensOnQueue = migrationRole == 'listen' || migrationRole == 'relay'
 var sendsToQueue = migrationRole == 'send' || migrationRole == 'relay'
 var queueAccountName = useQueue ? last(split(migrationStorageAccountId, '/')) : ''
 var listenQueueName = 'dq-migration-${environment}'
-// Each environment sends to the next one only: DEV -> QA, QA -> PROD.
-var nextEnvironment = { dev: 'qa', qa: 'prod' }
-var sendQueueName = sendsToQueue ? 'dq-migration-${nextEnvironment[?environment] ?? ''}' : ''
+// Each environment sends to the next one in the list only. Answer files from
+// before the environment list pass no nextEnvironment: dev -> qa -> prod.
+var legacyNextEnvironment = { dev: 'qa', qa: 'prod' }
+var sendTarget = empty(nextEnvironment) ? (legacyNextEnvironment[?environment] ?? '') : nextEnvironment
+var sendQueueName = sendsToQueue ? 'dq-migration-${sendTarget}' : ''
 
 var useFoundry = !empty(foundryAccountId)
 var foundryName = useFoundry ? last(split(foundryAccountId, '/')) : ''
@@ -498,7 +508,7 @@ var foundrySettings = useFoundry
   : {}
 
 var infraSettings = union(queueSettings, foundrySettings, {
-  ENVIRONMENT: environment
+  ENVIRONMENT: empty(appEnvironment) ? environment : appEnvironment
   SOURCE_SCHEMA_NAME: 'dataquality'
   PG_SERVER: pg.properties.fullyQualifiedDomainName
   PG_DB: 'postgres'

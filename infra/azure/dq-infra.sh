@@ -110,6 +110,7 @@ save_config() {
              APP_REGISTRATION_CLIENT_ID PIPELINE_PRINCIPAL_ID USER_SYNC_CRON \
              SHARED_SUBSCRIPTION_ID SHARED_RESOURCE_GROUP SHARED_ACR_ID \
              MIGRATION_ROLE MIGRATION_STORAGE_ACCOUNT_ID \
+             ENVIRONMENTS NEXT_ENVIRONMENT APP_ENVIRONMENT \
              APP_IDENTITY_DEPLOYS FOUNDRY_ACCOUNT_ID FOUNDRY_DEPLOYMENT_NAME \
              DEPLOY_FOUNDRY AI_LOCATION \
              APP_SETTINGS_FILE APP_SECRETS_WRITTEN; do
@@ -133,6 +134,11 @@ load_config() {
   SHARED_ACR_ID="${SHARED_ACR_ID:-}"
   MIGRATION_ROLE="${MIGRATION_ROLE:-none}"
   MIGRATION_STORAGE_ACCOUNT_ID="${MIGRATION_STORAGE_ACCOUNT_ID:-}"
+  ENVIRONMENTS="${ENVIRONMENTS:-}"
+  NEXT_ENVIRONMENT="${NEXT_ENVIRONMENT:-}"
+  APP_ENVIRONMENT="${APP_ENVIRONMENT:-}"
+  # A shared install from before the environment list keeps dev -> qa -> prod.
+  if [[ "$ENVIRONMENT" == "shared" && -z "$ENVIRONMENTS" ]]; then ENVIRONMENTS="$DEFAULT_ENVIRONMENTS"; fi
   APP_IDENTITY_DEPLOYS="${APP_IDENTITY_DEPLOYS:-yes}"
   FOUNDRY_ACCOUNT_ID="${FOUNDRY_ACCOUNT_ID:-}"
   FOUNDRY_DEPLOYMENT_NAME="${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
@@ -194,6 +200,86 @@ PY
 }
 
 # ── Questions (first run) ────────────────────────────────────────────────────
+# ── Environment list ─────────────────────────────────────────────────────────
+# The shared install holds the client's environments in promotion order, e.g.
+# dev,test,prod. Each environment install takes its migration role and the app's
+# stage (its ENVIRONMENT setting) from its position in that list:
+#   first  = send   : rules are made here      (app stage dev)
+#   middle = relay  : receives, sends onwards  (app stage qa)
+#   last   = listen : receives                 (app stage prod)
+DEFAULT_ENVIRONMENTS="dev,qa,prod"
+
+# check_environment_list "dev,test,prod"   (warns and returns 1 if it is not usable)
+check_environment_list() {
+  local e seen="," envs=()
+  IFS=',' read -ra envs <<< "$1"
+  [[ ${#envs[@]} -ge 1 ]] || { warn "Give at least one environment."; return 1; }
+  for e in "${envs[@]}"; do
+    [[ "$e" =~ ^[a-z][a-z0-9]{1,9}$ ]] || { warn "'$e': use 2-10 lowercase letters/digits, starting with a letter."; return 1; }
+    [[ "$e" != "shared" ]] || { warn "'shared' is the shared install, not an environment."; return 1; }
+    (( ${#CLIENT_NAME} + ${#e} <= 14 )) || {
+      warn "'$e' is too long for client '$CLIENT_NAME': client + environment name may have at most 14 characters (Key Vault names are limited to 24)."
+      return 1; }
+    [[ "$seen" != *",$e,"* ]] || { warn "'$e' is listed twice."; return 1; }
+    seen+="$e,"
+  done
+}
+
+print_environment_list() {
+  local e envs=() queues=()
+  IFS=',' read -ra envs <<< "$1"
+  info "Promotion order : ${1//,/ -> }   ($(( ${#envs[@]} - 1 )) higher environment(s))"
+  for e in "${envs[@]:1}"; do queues+=("dq-migration-$e"); done
+  if [[ ${#queues[@]} -gt 0 ]]; then info "Queues          : $(IFS=,; echo "${queues[*]}" | sed 's/,/, /g')"; fi
+}
+
+# Sets MIGRATION_ROLE, NEXT_ENVIRONMENT and APP_ENVIRONMENT from the position of
+# ENVIRONMENT in ENVIRONMENTS. Returns 1 if ENVIRONMENT is not in the list.
+derive_migration() {
+  local i n pos=-1 envs=()
+  IFS=',' read -ra envs <<< "$ENVIRONMENTS"
+  n=${#envs[@]}
+  for i in "${!envs[@]}"; do
+    if [[ "${envs[$i]}" == "$ENVIRONMENT" ]]; then pos=$i; fi
+  done
+  [[ $pos -ge 0 ]] || return 1
+  NEXT_ENVIRONMENT=""
+  if   [[ $n -eq 1 ]];            then MIGRATION_ROLE="none";   APP_ENVIRONMENT="dev"
+  elif [[ $pos -eq 0 ]];          then MIGRATION_ROLE="send";   APP_ENVIRONMENT="dev"
+  elif [[ $pos -eq $((n - 1)) ]]; then MIGRATION_ROLE="listen"; APP_ENVIRONMENT="prod"
+  else                                 MIGRATION_ROLE="relay";  APP_ENVIRONMENT="qa"; fi
+  if [[ $pos -lt $((n - 1)) ]]; then NEXT_ENVIRONMENT="${envs[$((pos + 1))]}"; fi
+  return 0
+}
+
+print_migration() {
+  case "$MIGRATION_ROLE" in
+    send)   info "Migration role  : send   (rules are made here and sent to dq-migration-$NEXT_ENVIRONMENT)" ;;
+    relay)  info "Migration role  : relay  (receives on dq-migration-$ENVIRONMENT, sends to dq-migration-$NEXT_ENVIRONMENT)" ;;
+    listen) info "Migration role  : listen (receives on dq-migration-$ENVIRONMENT)" ;;
+    *)      info "Migration role  : none   (the only environment)" ;;
+  esac
+  info "App stage       : $APP_ENVIRONMENT (the app's ENVIRONMENT setting)"
+}
+
+# The shared install's environment list: a tag on its storage account.
+read_shared_environments() {
+  local tag
+  tag=$(az storage account show --ids "$MIGRATION_STORAGE_ACCOUNT_ID" --query 'tags."dq-environments"' -o tsv 2>/dev/null || true)
+  if [[ -z "$tag" ]]; then
+    info "The shared install has no environment list yet (installed before it existed): using $DEFAULT_ENVIRONMENTS."
+    info "Re-run the shared install to save its list."
+  fi
+  ENVIRONMENTS="${tag:-$DEFAULT_ENVIRONMENTS}"
+}
+
+# Role, next environment and app stage of this install; stops if its name is not
+# in the shared install's list.
+resolve_migration() {
+  read_shared_environments
+  derive_migration || die "Environment '$ENVIRONMENT' is not in the shared install's list (${ENVIRONMENTS//,/, }). Add it there first (re-run the shared install), or use one of those names."
+}
+
 questionnaire() {
   step "Client"
   while :; do
@@ -201,11 +287,24 @@ questionnaire() {
     [[ "$CLIENT_NAME" =~ ^[a-z0-9]{2,10}$ ]] && break
     warn "Use 2-10 lowercase letters or digits only."
   done
+  # The environment names come from the shared install's list. Its answer file is
+  # usually on this machine; if not, the list is read from Azure further on.
+  local known_envs="" shared_answers="$STATE_DIR/$CLIENT_NAME-shared.env"
+  if [[ -f "$shared_answers" ]]; then
+    known_envs=$(grep '^ENVIRONMENTS=' "$shared_answers" | cut -d= -f2- || true)
+    known_envs="${known_envs:-$DEFAULT_ENVIRONMENTS}"
+  fi
   info "shared = the registry, migration queues and AI Foundry every environment uses (install it first)"
   while :; do
-    ask ENVIRONMENT "Environment (shared/dev/test/qa/uat/prod)" "dev"
-    [[ "$ENVIRONMENT" =~ ^(shared|dev|test|qa|uat|prod)$ ]] && break
-    warn "Use one of: shared, dev, test, qa, uat, prod."
+    if [[ -n "$known_envs" ]]; then
+      ask ENVIRONMENT "Environment (shared/${known_envs//,//})" "${known_envs%%,*}"
+      [[ "$ENVIRONMENT" == "shared" || ",$known_envs," == *",$ENVIRONMENT,"* ]] && break
+      warn "Use shared or one of this client's environments: ${known_envs//,/, }."
+    else
+      ask ENVIRONMENT "Environment (shared, or one of the environments given in the shared install)" "shared"
+      [[ "$ENVIRONMENT" == "shared" || "$ENVIRONMENT" =~ ^[a-z][a-z0-9]{1,9}$ ]] && break
+      warn "Use shared or an environment name (lowercase letters/digits)."
+    fi
   done
   CONFIG="$STATE_DIR/$CLIENT_NAME-$ENVIRONMENT.env"
   [[ -f "$CONFIG" ]] && die "$CONFIG already exists. Re-run with: $0 deploy $CONFIG"
@@ -222,6 +321,18 @@ questionnaire() {
     info "AI Foundry = the LLM that writes DQ rules (used by DEV). You deploy the Claude model in it by hand."
     while :; do ask DEPLOY_FOUNDRY "Create the AI Foundry account? (yes/no)" "yes"; [[ "$DEPLOY_FOUNDRY" =~ ^(yes|no)$ ]] && break; done
     [[ "$DEPLOY_FOUNDRY" == "yes" ]] && ask AI_LOCATION "AI Foundry region (one that offers the Claude models)" "eastus2"
+
+    step "Environments"
+    info "List this client's environments in promotion order, comma-separated."
+    info "Rules are made in the first one and move one step at a time to the last,"
+    info "e.g. dev,prod  or  dev,qa,prod  or  dev,test,uat,prod."
+    while :; do
+      ask ENVIRONMENTS "Environments" "$DEFAULT_ENVIRONMENTS"
+      ENVIRONMENTS=$(echo "$ENVIRONMENTS" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
+      check_environment_list "$ENVIRONMENTS" || continue
+      print_environment_list "$ENVIRONMENTS"
+      confirm "Correct?" && break
+    done
     save_config
     return
   fi
@@ -313,26 +424,15 @@ ask_shared() {
     find_shared && break
   done
 
-  info "Rules move one step at a time: DEV -> QA, then QA -> PROD."
-  info "send   = DEV: sends rules to dq-migration-qa"
-  info "relay  = QA: receives on dq-migration-qa and sends to dq-migration-prod"
-  info "listen = PROD: receives rules on dq-migration-prod"
-  info "none   = this environment does not take part in rule migration"
-  local def="none" allowed="none"
-  case "$ENVIRONMENT" in
-    dev)  def="send";   allowed="send|none" ;;
-    qa)   def="relay";  allowed="relay|listen|none" ;;
-    prod) def="listen"; allowed="listen|none" ;;
-  esac
-  while :; do
-    ask MIGRATION_ROLE "Migration role (${allowed//|//})" "$def"
-    [[ "$MIGRATION_ROLE" =~ ^($allowed)$ ]] && break
-    warn "In $ENVIRONMENT the migration role must be one of: ${allowed//|/, }"
-  done
+  # Rules move one step at a time along the client's environment list. The role
+  # follows from this environment's place in it.
+  resolve_migration
+  print_environment_list "$ENVIRONMENTS"
+  print_migration
 
   FOUNDRY_ACCOUNT_ID=""
   if [[ -n "$SHARED_FOUNDRY_ID" ]]; then
-    local use_ai def_ai="no"; [[ "$ENVIRONMENT" == "dev" ]] && def_ai="yes"
+    local use_ai def_ai="no"; [[ "$APP_ENVIRONMENT" == "dev" ]] && def_ai="yes"
     while :; do ask use_ai "Use AI Foundry (${SHARED_FOUNDRY_ID##*/}) in this environment? (yes/no)" "$def_ai"; [[ "$use_ai" =~ ^(yes|no)$ ]] && break; done
     if [[ "$use_ai" == "yes" ]]; then
       FOUNDRY_ACCOUNT_ID="$SHARED_FOUNDRY_ID"
@@ -364,8 +464,8 @@ find_shared() {
 check_migration_queue() {
   local q queues=()
   case "$MIGRATION_ROLE" in
-    send)   queues=("dq-migration-qa") ;;
-    relay)  queues=("dq-migration-$ENVIRONMENT" "dq-migration-prod") ;;
+    send)   queues=("dq-migration-$NEXT_ENVIRONMENT") ;;
+    relay)  queues=("dq-migration-$ENVIRONMENT" "dq-migration-$NEXT_ENVIRONMENT") ;;
     listen) queues=("dq-migration-$ENVIRONMENT") ;;
     *)      return 0 ;;
   esac
@@ -445,6 +545,7 @@ PY
   PIPELINE_PRINCIPAL_ID="${PIPELINE_PRINCIPAL_ID:-}" USER_SYNC_CRON="$USER_SYNC_CRON" \
   SHARED_ACR_ID="$SHARED_ACR_ID" MIGRATION_ROLE="$MIGRATION_ROLE" \
   MIGRATION_STORAGE_ACCOUNT_ID="$MIGRATION_STORAGE_ACCOUNT_ID" \
+  NEXT_ENVIRONMENT="$NEXT_ENVIRONMENT" APP_ENVIRONMENT="$APP_ENVIRONMENT" \
   APP_SETTINGS_FILE="$APP_SETTINGS_FILE" \
   py "$PARAMS_FILE" <<'PY'
 import json, os, sys
@@ -485,6 +586,8 @@ p = {
   "sharedAcrId": e("SHARED_ACR_ID"),
   "migrationRole": e("MIGRATION_ROLE"),
   "migrationStorageAccountId": e("MIGRATION_STORAGE_ACCOUNT_ID") if e("MIGRATION_ROLE") != "none" else "",
+  "nextEnvironment": e("NEXT_ENVIRONMENT") or "",
+  "appEnvironment": e("APP_ENVIRONMENT") or "",
 }
 if e("EXISTING_VNET_SUBSCRIPTION_ID"):
     p["existingVnetSubscriptionId"] = e("EXISTING_VNET_SUBSCRIPTION_ID")
@@ -502,7 +605,7 @@ write_params_shared() {
   PARAMS_FILE=$(mktemp)
   trap 'rm -f "$PARAMS_FILE"' EXIT
   CLIENT_NAME="$CLIENT_NAME" LOCATION="$LOCATION" PIPELINE_PRINCIPAL_ID="${PIPELINE_PRINCIPAL_ID:-}" \
-  DEPLOY_FOUNDRY="$DEPLOY_FOUNDRY" AI_LOCATION="$AI_LOCATION" \
+  DEPLOY_FOUNDRY="$DEPLOY_FOUNDRY" AI_LOCATION="$AI_LOCATION" ENVIRONMENTS="$ENVIRONMENTS" \
   py "$PARAMS_FILE" <<'PY'
 import json, os, sys
 e = os.environ.get
@@ -514,6 +617,7 @@ p = {
   "pipelinePrincipalId": e("PIPELINE_PRINCIPAL_ID"),
   "deployFoundry": e("DEPLOY_FOUNDRY") != "no",
   "aiLocation": e("AI_LOCATION") or "eastus2",
+  "environments": [x for x in e("ENVIRONMENTS", "").split(",") if x],
 }
 doc = {"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
        "contentVersion": "1.0.0.0",
@@ -604,7 +708,7 @@ print_next_steps_shared() {
   1. Point the DQ image pipeline at this registry:
        ACR name        : $(out acrName)
        Login server    : $(out acrLoginServer)
-  2. Install each environment (dev, qa, prod): $0 deploy
+  2. Install each environment (${ENVIRONMENTS//,/, }): $0 deploy
      and give resource group $RESOURCE_GROUP when asked for the shared install.
 EOF
   if [[ -n "$(out foundryName)" ]]; then
@@ -675,7 +779,10 @@ cmd_deploy() {
   step "Checking shared resources"
   az resource show --ids "$SHARED_ACR_ID" >/dev/null 2>&1 || die "Shared registry not found: $SHARED_ACR_ID"
   ok "Registry: ${SHARED_ACR_ID##*/}"
-  check_migration_queue || die "Fix the shared install, or set MIGRATION_ROLE=none in $CONFIG"
+  if [[ -z "$MIGRATION_STORAGE_ACCOUNT_ID" ]]; then find_shared || die "Shared install not found in $SHARED_RESOURCE_GROUP"; fi
+  resolve_migration
+  save_config
+  check_migration_queue || die "Re-run the shared install so it has a queue for every environment after the first (${ENVIRONMENTS//,/, })."
 
   echo ""
   echo "============================================"
@@ -689,7 +796,8 @@ cmd_deploy() {
   else info "VNet            : existing $EXISTING_VNET_RG/$EXISTING_VNET_NAME (apps $APPS_SUBNET_PREFIX, pe $PE_SUBNET_PREFIX)"; fi
   info "Private DNS     : $CREATE_PRIVATE_DNS_ZONES"
   info "Shared install  : ${SHARED_RESOURCE_GROUP:-?} (registry ${SHARED_ACR_ID##*/})"
-  info "Migration role  : $MIGRATION_ROLE"
+  print_environment_list "$ENVIRONMENTS"
+  print_migration
   if [[ -n "$FOUNDRY_ACCOUNT_ID" ]]; then info "AI Foundry      : ${FOUNDRY_ACCOUNT_ID##*/} (model $FOUNDRY_DEPLOYMENT_NAME)"
   else info "AI Foundry      : not used"; fi
   if [[ "$APP_IDENTITY_DEPLOYS" == "yes" ]]; then info "Pipeline access : app identity (AcrPush, Contributor on the app and job)"
@@ -722,7 +830,8 @@ cmd_deploy_shared() {
   info "Client          : $CLIENT_NAME"
   info "Subscription    : $(az account show --query name -o tsv) ($SUBSCRIPTION_ID)"
   info "Resource group  : $RESOURCE_GROUP ($LOCATION)"
-  info "Creates         : container registry, storage account with queues dq-migration-qa, dq-migration-prod"
+  info "Creates         : container registry, storage account with one migration queue per environment after the first"
+  print_environment_list "$ENVIRONMENTS"
   [[ "$DEPLOY_FOUNDRY" != "no" ]] && info "                  AI Foundry account in $AI_LOCATION (model deployed by hand)"
   confirm "Continue?" || die "Aborted."
 
@@ -822,6 +931,8 @@ env = {"CLIENT_NAME": c, "ENVIRONMENT": env_name, "SUBSCRIPTION_ID": sub, "LOCAT
   "SHARED_RESOURCE_GROUP": g("sharedAcrId").split("/")[4] if g("sharedAcrId") else "",
   "MIGRATION_ROLE": g("migrationRole") or "none",
   "MIGRATION_STORAGE_ACCOUNT_ID": g("migrationStorageAccountId"),
+  "ENVIRONMENTS": ",".join(p.get("environments") or []),
+  "NEXT_ENVIRONMENT": g("nextEnvironment"), "APP_ENVIRONMENT": g("appEnvironment"),
   "APP_IDENTITY_DEPLOYS": "yes" if p.get("appIdentityDeploys") else "no",
   "FOUNDRY_ACCOUNT_ID": g("foundryAccountId"),
   "FOUNDRY_DEPLOYMENT_NAME": g("foundryDeploymentName") or "claude-sonnet-4-6",
