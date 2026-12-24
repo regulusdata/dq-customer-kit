@@ -9,8 +9,8 @@ There are two kinds of install, each in its own resource group:
 
 1. **Shared** (once per client, first): the container registry, the rule
    migration queues and the AI Foundry account that the environments use.
-2. **Environment** (once per environment: dev, qa, prod…): the app, database,
-   Key Vault and network.
+2. **Environment** (once per environment in the client's list, e.g. dev, qa,
+   prod or dev, test, uat, prod): the app, database, Key Vault and network.
 
 ## What gets created
 
@@ -19,7 +19,7 @@ There are two kinds of install, each in its own resource group:
 | Resource | Notes |
 |---|---|
 | Container Registry (Basic, ~$5/month; `acrSku` in `shared.bicep` to upgrade) | The image pipeline pushes here; every environment pulls the **same** image, so QA/PROD run exactly what was tested. Managed identity sign-in, no admin user |
-| Storage account + queues `dq-migration-qa`, `dq-migration-prod` | "Migrate Table Rules" moves rules between environments through these. No public access, no account keys |
+| Storage account + one queue `dq-migration-<env>` per environment after the first (e.g. `dq-migration-qa`, `dq-migration-prod`) | "Migrate Table Rules" moves rules between environments through these. No public access, no account keys. The environment list is kept as the tag `dq-environments` on the account |
 | AI Foundry account `aif-dq-<client>-<suffix>` *(optional, default on)* | The LLM that writes DQ rules; only DEV uses it. Region asked separately (default `eastus2`, where the Claude models are offered). No public access, no API keys. **The Claude model is deployed in it by hand** (see [Deploy the Claude model](#deploy-the-claude-model)) |
 
 ### Environment install: `rg-dq-<client>-<env>`
@@ -52,25 +52,40 @@ The **PostgreSQL role** the app signs in as is `dataquality_uami_role` in every
 environment (`PG_USER`). Your admin maps it to that environment's identity by
 its object ID (see [After the install](#after-the-install), step 3).
 
-### Moving rules between environments (migration queue)
+### Environments and moving rules between them (migration queues)
 
-"Migrate Table Rules" in the app promotes rules one step at a time through the
-shared queues: from DEV to QA, then from QA to PROD. Each environment install
-asks for its **migration role**:
+The shared install asks for the client's **environments in promotion order**,
+for example `dev,prod`, `dev,qa,prod` or `dev,test,uat,prod` (2-10 lowercase
+letters/digits each; client name + environment name at most 14 characters,
+because of the Key Vault name). Environment installs then offer only these
+names.
 
-| Environment | Role | Result |
-|---|---|---|
-| DEV | `send` | May send to `dq-migration-qa` only (`MIGRATION_TARGET_QUEUE`); it cannot write to the PROD queue |
-| QA | `relay` | Listens on `dq-migration-qa` and may send to `dq-migration-prod` only, so tested rules can be promoted to PROD |
-| PROD | `listen` | Access to `dq-migration-prod` only, listener on, app wakes up when a message arrives |
-| Any | `none` | No migration |
+"Migrate Table Rules" in the app promotes rules one step at a time along that
+list. Each environment install takes its **migration role** from its position
+(it is shown, not asked):
 
-In QA the Migrate button maps catalogs and schemas to PROD; in DEV it maps them
-to QA. PROD has no Migrate button.
+| Position | Role | App stage (`ENVIRONMENT`) | Result |
+|---|---|---|---|
+| First | `send` | `dev` | Rules are made here. May send to the next environment's queue only (`MIGRATION_TARGET_QUEUE`) |
+| Middle | `relay` | `qa` | Listens on `dq-migration-<own name>` and may send to the next environment's queue only |
+| Last | `listen` | `prod` | Listens on `dq-migration-<own name>` only |
+| Only environment | `none` | `dev` | No migration |
+
+Every environment that listens gets the listener (`ENABLE_MIGRATION_LISTENER`)
+and a scale rule on its queue, so the app wakes up from zero replicas when a
+migration arrives. The resource names keep the real environment name
+(`dqapp-test`, `rg-dq-<client>-uat`, …); only the app's `ENVIRONMENT` setting
+is the stage, so the app locks editing everywhere except in the first
+environment.
+
+A shared install from before the list counts as `dev,qa,prod`, which gives the
+same roles as before. To add an environment later, add it to `ENVIRONMENTS` in
+`clients/<client>-shared.env`, re-run the shared install, then install the
+environment.
 
 ### AI Foundry (DEV only)
 
-Environment installs ask **"Use AI Foundry?"** (default yes for DEV, no for
+Environment installs ask **"Use AI Foundry?"** (default yes for the first environment, e.g. DEV, no for
 the others). When yes, the install adds a private endpoint to the shared
 Foundry account, gives the app identity `Cognitive Services User` on it and
 sets `AZURE_FOUNDRY_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT_NAME` (the model
@@ -155,7 +170,7 @@ Open **Azure Cloud Shell (Bash)**, upload or clone this folder, then:
 ```bash
 cd infra/azure
 ./dq-infra.sh deploy     # environment: shared   (once per client, first)
-./dq-infra.sh deploy     # environment: dev, then qa, prod…
+./dq-infra.sh deploy     # each environment of the list, e.g. dev, then qa, prod
 ```
 
 Environment installs ask for the shared resource group and find the registry,

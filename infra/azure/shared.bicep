@@ -1,10 +1,11 @@
 // ============================================================================
-//  DQ App — shared resources (one per client, used by dev, qa and prod)
+//  DQ App — shared resources (one per client, used by all its environments)
 //
 //  - Container Registry: the image pipeline pushes here; every environment
 //    pulls the same image, so QA/PROD run exactly what was tested.
 //  - Storage account + queues dq-migration-<env>: "Migrate Table Rules" sends
-//    rules from DEV to QA (and QA to PROD) through these queues.
+//    rules to the next environment in the list (e.g. dev -> test -> prod)
+//    through these queues, one per environment after the first.
 //  - AI Foundry account (optional): the LLM that writes DQ rules. Only DEV
 //    uses it. The Claude model is deployed in it by hand (see README).
 //
@@ -30,8 +31,9 @@ param tags object = {}
 @allowed(['Basic', 'Standard', 'Premium'])
 param acrSku string = 'Basic'
 
-@description('Environments that receive migrations (one queue each)')
-param migrationTargetEnvironments array = ['qa', 'prod']
+@description('The client\'s environments in promotion order, e.g. [dev, test, prod]. Every environment after the first receives migrations through its own queue.')
+@minLength(1)
+param environments array = ['dev', 'qa', 'prod']
 
 @description('Optional: object ID of the DevOps service connection principal that pushes images')
 param pipelinePrincipalId string = ''
@@ -51,6 +53,8 @@ var names = {
 var roles = {
   acrPush: '8311e382-0749-4cb8-b61a-304f252e45ec'
 }
+
+var migrationTargetEnvironments = skip(environments, 1)
 
 // ── Container Registry ──────────────────────────────────────────────────────
 // Basic/Standard have no private endpoints; pulls use the public endpoint with
@@ -75,10 +79,12 @@ resource acrPushForPipeline 'Microsoft.Authorization/roleAssignments@2022-04-01'
 }
 
 // ── Migration queues (private) ──────────────────────────────────────────────
+// The environment list is kept as a tag so each environment install can read it,
+// also from another machine than the one that ran the shared install.
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: names.storage
   location: location
-  tags: tags
+  tags: union(tags, { 'dq-environments': join(environments, ',') })
   kind: 'StorageV2'
   sku: { name: 'Standard_LRS' }
   properties: {
@@ -127,6 +133,7 @@ output acrLoginServer string = acr.properties.loginServer
 output storageAccountId string = storage.id
 output storageAccountName string = storage.name
 output migrationQueues array = [for target in migrationTargetEnvironments: 'dq-migration-${target}']
+output environments array = environments
 output foundryId string = deployFoundry ? foundry.id : ''
 output foundryName string = deployFoundry ? foundry.name : ''
 output foundryEndpoint string = deployFoundry ? 'https://${names.foundry}.services.ai.azure.com/anthropic' : ''

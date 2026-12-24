@@ -17,7 +17,7 @@ param canPushImages bool = false
 param migrationRole string = 'none'
 param storageAccountName string = ''
 param listenQueueName string = ''
-@description('send/relay: the queue this environment sends to, e.g. dq-migration-qa')
+@description('send/relay: the queue this environment sends to (the next environment\'s), e.g. dq-migration-qa')
 param sendQueueName string = ''
 @description('AI Foundry account to grant access to; empty = none')
 param foundryName string = ''
