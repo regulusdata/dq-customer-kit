@@ -117,6 +117,14 @@ param foundryAccountId string = ''
 @description('Name of the Claude deployment made by hand in the Foundry account')
 param foundryDeploymentName string = 'claude-sonnet-4-6'
 
+// Which LLM the app calls (app setting LLM_PROVIDER): azure = AI Foundry above,
+// databricks = Databricks Unity Gateway, signed in as each domain's Databricks identity.
+@description('LLM the app calls: azure (AI Foundry) or databricks (Unity Gateway)')
+@allowed(['azure', 'databricks'])
+param llmProvider string = 'azure'
+@description('Databricks Unity Gateway model (Unity Catalog name), used when llmProvider is databricks')
+param databricksModel string = 'system.ai.claude-sonnet-5-6'
+
 // ── Names ───────────────────────────────────────────────────────────────────
 // <client>-<environment> in every name, e.g. psql-dq-acme-dev-x1y2z.
 var suffix = take(uniqueString(resourceGroup().id), 5)
@@ -221,7 +229,7 @@ var legacyNextEnvironment = { dev: 'qa', qa: 'prod' }
 var sendTarget = empty(nextEnvironment) ? (legacyNextEnvironment[?environment] ?? '') : nextEnvironment
 var sendQueueName = sendsToQueue ? 'dq-migration-${sendTarget}' : ''
 
-var useFoundry = !empty(foundryAccountId)
+var useFoundry = llmProvider == 'azure' && !empty(foundryAccountId)
 var foundryName = useFoundry ? last(split(foundryAccountId, '/')) : ''
 
 // The registry, storage account and Foundry are in the same shared resource group.
@@ -499,15 +507,21 @@ var queueSettings = union(
     : {}
 )
 
-// LLM: CLOUD_PROVIDER=azure → AI Foundry, signed in with the app identity.
+// LLM: LLM_PROVIDER=azure → AI Foundry, signed in with the app identity.
+//      LLM_PROVIDER=databricks → Databricks Unity Gateway model MODEL, signed in as
+//      each domain's Databricks identity (it needs EXECUTE on the model).
 var foundrySettings = useFoundry
   ? {
       AZURE_FOUNDRY_ENDPOINT: 'https://${foundryName}.services.ai.azure.com/anthropic'
       AZURE_OPENAI_DEPLOYMENT_NAME: foundryDeploymentName
     }
   : {}
+var llmSettings = union(
+  { LLM_PROVIDER: llmProvider },
+  llmProvider == 'databricks' ? { MODEL: databricksModel } : {}
+)
 
-var infraSettings = union(queueSettings, foundrySettings, {
+var infraSettings = union(queueSettings, foundrySettings, llmSettings, {
   ENVIRONMENT: empty(appEnvironment) ? environment : appEnvironment
   SOURCE_SCHEMA_NAME: 'dataquality'
   PG_SERVER: pg.properties.fullyQualifiedDomainName
@@ -518,7 +532,7 @@ var infraSettings = union(queueSettings, foundrySettings, {
   PG_AAD_SCOPE: 'https://ossrdbms-aad.database.windows.net/.default'
   USER_ASSIGNED_IDENTITY_CLIENT_ID: identity.properties.clientId
   AZURE_TENANT_ID: tenant().tenantId
-  CLOUD_PROVIDER: 'azure'
+  CLOUD_PROVIDER: 'azure' // hosting cloud (VM scaling); the LLM is LLM_PROVIDER
   AZURE_CLIENT_ID: appRegistrationClientId
   // The app derives REST_API_AUDIENCE (api://<client id>), VITE_AZURE_CLIENT_ID,
   // VITE_AZURE_TENANT_ID, VITE_ENV and VITE_REDIRECT_URL from the values here.
@@ -846,6 +860,8 @@ output pgRole string = pgRole
 output appIdentityDeploys bool = appIdentityDeploys
 output foundryName string = foundryName
 output foundryDeploymentName string = useFoundry ? foundryDeploymentName : ''
+output llmProvider string = llmProvider
+output databricksModel string = llmProvider == 'databricks' ? databricksModel : ''
 output vnetId string = vnetId
 output appsSubnetName string = names.appsSubnet
 output peSubnetName string = names.peSubnet

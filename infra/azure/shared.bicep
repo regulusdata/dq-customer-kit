@@ -6,8 +6,9 @@
 //  - Storage account + queues dq-migration-<env>: "Migrate Table Rules" sends
 //    rules to the next environment in the list (e.g. dev -> test -> prod)
 //    through these queues, one per environment after the first.
-//  - AI Foundry account (optional): the LLM that writes DQ rules. Only DEV
-//    uses it. The Claude model is deployed in it by hand (see README).
+//  - AI Foundry account (only when the LLM provider is azure): the LLM that
+//    writes DQ rules. The Claude model is deployed in it by hand (see README).
+//    With the databricks LLM provider no Foundry account is created.
 //
 //  Deploy this first (./dq-infra.sh deploy, environment "shared"). Each
 //  environment install then grants its own identity access here and reaches
