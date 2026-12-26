@@ -235,12 +235,17 @@ GRANT EXECUTE ON MODEL system.ai.`claude-sonnet-5-6` TO `<identity>`;  -- or Cat
 The exact GRANT form for a model may differ by workspace: if the last statement
 is refused, give EXECUTE on the model in Catalog Explorer instead.
 
-A missing grant shows in the app as "This domain's Databricks identity is not
-allowed to use model ... (403)". For a Databricks service principal, the
-OAuth scopes the app requests (app setting `DATABRICKS_OAUTH_SCOPES`, asked by
-the install, default `sql:restricted-query`) must also allow the model call:
-if they do not, assign the needed scope to the service principal in
-Databricks and add it to `DATABRICKS_OAUTH_SCOPES` (comma-separated). Optional app settings: `LLM_MAX_TOKENS`
+A **Databricks service principal** also needs, besides the grants above:
+
+- the **`ai-gateway`** OAuth scope assigned to it in Databricks, and in the app
+  setting `DATABRICKS_OAUTH_SCOPES` (asked by the install, default
+  `ai-gateway sql:restricted-query`, separated by spaces). `ai-gateway:read`
+  cannot call the model.
+- the **Workspace access** entitlement (workspace Settings → Identity and
+  access → Service principals → the service principal → Entitlements).
+
+The app's 403 message says which of these is missing (grant, scope or
+entitlement). Optional app settings: `LLM_MAX_TOKENS`
 (reply limit, default 16000), `LLM_PRICE_INPUT_PER_M` / `LLM_PRICE_OUTPUT_PER_M`
 (cost per 1M tokens for cost tracking).
 

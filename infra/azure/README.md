@@ -109,12 +109,14 @@ Answer files from before this question keep AI Foundry (azure).
 
 ### Databricks OAuth scopes
 
-Environment installs ask **"Databricks OAuth scopes"** (default
-`sql:restricted-query`) and set the app setting `DATABRICKS_OAUTH_SCOPES`. These
-are the scopes the app requests for Databricks service principal tokens, and
-must match the scopes assigned to the service principal in Databricks
-(comma-separated). New service principals cannot get `all-apis`. PATs and Azure
-service principals do not use this setting.
+Environment installs ask **"Databricks OAuth scopes"** and set the app setting
+`DATABRICKS_OAUTH_SCOPES`. Default: `ai-gateway sql:restricted-query` with the
+databricks LLM provider, `sql:restricted-query` with azure. These are the scopes
+the app requests for Databricks service principal tokens, separated by spaces,
+and must match the scopes assigned to the service principal in Databricks. New
+service principals cannot get `all-apis`. `ai-gateway:read` is not enough to
+call the LLM: use `ai-gateway`. PATs and Azure service principals do not use
+this setting.
 
 ### Image pipeline access
 

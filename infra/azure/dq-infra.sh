@@ -150,7 +150,7 @@ load_config() {
     if [[ "$ENVIRONMENT" == "shared" && "$DEPLOY_FOUNDRY" == "no" ]]; then LLM_PROVIDER="databricks"; else LLM_PROVIDER="azure"; fi
   fi
   DATABRICKS_MODEL="${DATABRICKS_MODEL:-$DEFAULT_DATABRICKS_MODEL}"
-  DATABRICKS_OAUTH_SCOPES="${DATABRICKS_OAUTH_SCOPES-$DEFAULT_DATABRICKS_OAUTH_SCOPES}"
+  DATABRICKS_OAUTH_SCOPES="${DATABRICKS_OAUTH_SCOPES:-$(default_oauth_scopes "$LLM_PROVIDER")}"
   if [[ "$ENVIRONMENT" == "shared" ]]; then TEMPLATE="$SCRIPT_DIR/shared.bicep"; else TEMPLATE="$SCRIPT_DIR/main.bicep"; fi
   INSTALL="$CLIENT_NAME-$ENVIRONMENT"
   APP_NAME="dqapp-$ENVIRONMENT"
@@ -216,7 +216,14 @@ PY
 #   last   = listen : receives                 (app stage prod)
 DEFAULT_ENVIRONMENTS="dev,qa,prod"
 DEFAULT_DATABRICKS_MODEL="system.ai.claude-sonnet-5-6"
+# Scopes for Databricks service principal tokens: SQL, plus ai-gateway to call
+# the Databricks LLM (ai-gateway:read cannot call the model). Space-separated.
 DEFAULT_DATABRICKS_OAUTH_SCOPES="sql:restricted-query"
+DEFAULT_DATABRICKS_OAUTH_SCOPES_LLM="ai-gateway sql:restricted-query"
+# default_oauth_scopes LLM_PROVIDER
+default_oauth_scopes() {
+  if [[ "$1" == "databricks" ]]; then echo "$DEFAULT_DATABRICKS_OAUTH_SCOPES_LLM"; else echo "$DEFAULT_DATABRICKS_OAUTH_SCOPES"; fi
+}
 
 # check_environment_list "dev,test,prod"   (warns and returns 1 if it is not usable)
 check_environment_list() {
@@ -446,17 +453,13 @@ ask_shared() {
   print_migration
 
   # LLM: the default follows the shared install (Foundry there = azure, none = databricks).
-  # OAuth scopes the app requests for Databricks service principal tokens.
-  info "Databricks service principals: OAuth scopes, comma-separated, exactly as assigned in Databricks."
-  ask DATABRICKS_OAUTH_SCOPES "Databricks OAuth scopes" "${DATABRICKS_OAUTH_SCOPES:-$DEFAULT_DATABRICKS_OAUTH_SCOPES}"
-  DATABRICKS_OAUTH_SCOPES=$(echo "$DATABRICKS_OAUTH_SCOPES" | tr -d ' ')
-
   local def_llm="databricks"; [[ -n "$SHARED_FOUNDRY_ID" ]] && def_llm="azure"
   ask_llm_provider "$def_llm"
   FOUNDRY_ACCOUNT_ID=""
   if [[ "$LLM_PROVIDER" == "databricks" ]]; then
     ask DATABRICKS_MODEL "Databricks Unity Gateway model" "${DATABRICKS_MODEL:-$DEFAULT_DATABRICKS_MODEL}"
     info "Each domain's Databricks identity needs EXECUTE on this model (POST-INSTALL)."
+    info "A Databricks service principal also needs the ai-gateway scope and the Workspace access entitlement."
   elif [[ -z "$SHARED_FOUNDRY_ID" ]]; then
     warn "The shared install has no AI Foundry account: this environment will have no LLM."
     warn "Choose databricks, or install shared again with LLM provider azure."
@@ -468,6 +471,16 @@ ask_shared() {
       ask FOUNDRY_DEPLOYMENT_NAME "Name of the Claude model deployment in Foundry" "${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
     fi
   fi
+
+  # OAuth scopes the app requests for Databricks service principal tokens.
+  # A saved answer is kept unless it is the other provider's default.
+  local def_scopes="${DATABRICKS_OAUTH_SCOPES:-}"
+  if [[ -z "$def_scopes" || "$def_scopes" == "$DEFAULT_DATABRICKS_OAUTH_SCOPES" || "$def_scopes" == "$DEFAULT_DATABRICKS_OAUTH_SCOPES_LLM" ]]; then
+    def_scopes=$(default_oauth_scopes "$LLM_PROVIDER")
+  fi
+  info "Databricks service principals: OAuth scopes, separated by spaces, exactly as assigned in Databricks."
+  ask DATABRICKS_OAUTH_SCOPES "Databricks OAuth scopes" "$def_scopes"
+  DATABRICKS_OAUTH_SCOPES=$(echo "$DATABRICKS_OAUTH_SCOPES" | tr ',' ' ' | xargs)
 }
 
 # ask_llm_provider DEFAULT — sets LLM_PROVIDER to azure or databricks
@@ -627,7 +640,7 @@ p = {
   "foundryDeploymentName": e("FOUNDRY_DEPLOYMENT_NAME") or "claude-sonnet-4-6",
   "llmProvider": e("LLM_PROVIDER") or "azure",
   "databricksModel": e("DATABRICKS_MODEL") or "system.ai.claude-sonnet-5-6",
-  "databricksOauthScopes": e("DATABRICKS_OAUTH_SCOPES") or "sql:restricted-query",
+  "databricksOauthScopes": e("DATABRICKS_OAUTH_SCOPES") or ("ai-gateway sql:restricted-query" if e("LLM_PROVIDER") == "databricks" else "sql:restricted-query"),
   "sharedAcrId": e("SHARED_ACR_ID"),
   "migrationRole": e("MIGRATION_ROLE"),
   "migrationStorageAccountId": e("MIGRATION_STORAGE_ACCOUNT_ID") if e("MIGRATION_ROLE") != "none" else "",
@@ -994,7 +1007,7 @@ env = {"CLIENT_NAME": c, "ENVIRONMENT": env_name, "SUBSCRIPTION_ID": sub, "LOCAT
   "DEPLOY_FOUNDRY": "no" if p.get("deployFoundry") is False else "yes",
   "LLM_PROVIDER": g("llmProvider") or ("databricks" if p.get("deployFoundry") is False else "azure"),
   "DATABRICKS_MODEL": g("databricksModel") or "system.ai.claude-sonnet-5-6",
-  "DATABRICKS_OAUTH_SCOPES": g("databricksOauthScopes") or "sql:restricted-query",
+  "DATABRICKS_OAUTH_SCOPES": g("databricksOauthScopes") or ("ai-gateway sql:restricted-query" if g("llmProvider") == "databricks" else "sql:restricted-query"),
   "AI_LOCATION": g("aiLocation") or "eastus2",
   "APP_SETTINGS_FILE": settings, "APP_SECRETS_WRITTEN": "yes"}
 cfg = f"{state}/{install}.env"
