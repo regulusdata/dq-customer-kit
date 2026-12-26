@@ -20,7 +20,7 @@ There are two kinds of install, each in its own resource group:
 |---|---|
 | Container Registry (Basic, ~$5/month; `acrSku` in `shared.bicep` to upgrade) | The image pipeline pushes here; every environment pulls the **same** image, so QA/PROD run exactly what was tested. Managed identity sign-in, no admin user |
 | Storage account + one queue `dq-migration-<env>` per environment after the first (e.g. `dq-migration-qa`, `dq-migration-prod`) | "Migrate Table Rules" moves rules between environments through these. No public access, no account keys. The environment list is kept as the tag `dq-environments` on the account |
-| AI Foundry account `aif-dq-<client>-<suffix>` *(optional, default on)* | The LLM that writes DQ rules; only DEV uses it. Region asked separately (default `eastus2`, where the Claude models are offered). No public access, no API keys. **The Claude model is deployed in it by hand** (see [Deploy the Claude model](#deploy-the-claude-model)) |
+| AI Foundry account `aif-dq-<client>-<suffix>` *(only with LLM provider azure, the default)* | The LLM that writes DQ rules; only DEV uses it. Region asked separately (default `eastus2`, where the Claude models are offered). No public access, no API keys. **The Claude model is deployed in it by hand** (see [Deploy the Claude model](#deploy-the-claude-model)) |
 
 ### Environment install: `rg-dq-<client>-<env>`
 
@@ -83,13 +83,38 @@ same roles as before. To add an environment later, add it to `ENVIRONMENTS` in
 `clients/<client>-shared.env`, re-run the shared install, then install the
 environment.
 
-### AI Foundry (DEV only)
+### LLM provider: AI Foundry or Databricks
 
-Environment installs ask **"Use AI Foundry?"** (default yes for the first environment, e.g. DEV, no for
-the others). When yes, the install adds a private endpoint to the shared
+The shared install asks **"LLM provider (azure/databricks)"**:
+
+- **azure**: creates the AI Foundry account (its region is asked next).
+- **databricks**: creates no Foundry account. The app uses the Databricks
+  Unity Gateway instead.
+
+Environment installs ask the same question (default: azure when the shared
+install has Foundry, otherwise databricks). The app setting `LLM_PROVIDER` is
+set to the answer; `CLOUD_PROVIDER` stays `azure` (the hosting cloud).
+
+**azure** (DEV only): the install then asks **"Use AI Foundry?"** (default yes for the first
+environment, e.g. DEV, no for the others). When yes, it adds a private endpoint to the shared
 Foundry account, gives the app identity `Cognitive Services User` on it and
 sets `AZURE_FOUNDRY_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT_NAME` (the model
 deployment name, default `claude-sonnet-4-6`).
+
+**databricks**: the install asks the Unity Gateway model and sets `MODEL`
+(default `system.ai.claude-sonnet-5-6`). No Foundry endpoint or role. Each
+domain's Databricks identity needs EXECUTE on the model (POST-INSTALL 7).
+
+Answer files from before this question keep AI Foundry (azure).
+
+### Databricks OAuth scopes
+
+Environment installs ask **"Databricks OAuth scopes"** (default
+`sql:restricted-query`) and set the app setting `DATABRICKS_OAUTH_SCOPES`. These
+are the scopes the app requests for Databricks service principal tokens, and
+must match the scopes assigned to the service principal in Databricks
+(comma-separated). New service principals cannot get `all-apis`. PATs and Azure
+service principals do not use this setting.
 
 ### Image pipeline access
 

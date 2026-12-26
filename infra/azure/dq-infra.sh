@@ -112,7 +112,7 @@ save_config() {
              MIGRATION_ROLE MIGRATION_STORAGE_ACCOUNT_ID \
              ENVIRONMENTS NEXT_ENVIRONMENT APP_ENVIRONMENT \
              APP_IDENTITY_DEPLOYS FOUNDRY_ACCOUNT_ID FOUNDRY_DEPLOYMENT_NAME \
-             DEPLOY_FOUNDRY AI_LOCATION \
+             DEPLOY_FOUNDRY AI_LOCATION LLM_PROVIDER DATABRICKS_MODEL DATABRICKS_OAUTH_SCOPES \
              APP_SETTINGS_FILE APP_SECRETS_WRITTEN; do
       printf '%s=%q\n' "$v" "${!v:-}"
     done
@@ -144,6 +144,13 @@ load_config() {
   FOUNDRY_DEPLOYMENT_NAME="${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
   DEPLOY_FOUNDRY="${DEPLOY_FOUNDRY:-yes}"
   AI_LOCATION="${AI_LOCATION:-eastus2}"
+  # Answer files from before the LLM provider question: shared follows whether it
+  # created Foundry; environments keep AI Foundry (azure), as before.
+  if [[ -z "${LLM_PROVIDER:-}" ]]; then
+    if [[ "$ENVIRONMENT" == "shared" && "$DEPLOY_FOUNDRY" == "no" ]]; then LLM_PROVIDER="databricks"; else LLM_PROVIDER="azure"; fi
+  fi
+  DATABRICKS_MODEL="${DATABRICKS_MODEL:-$DEFAULT_DATABRICKS_MODEL}"
+  DATABRICKS_OAUTH_SCOPES="${DATABRICKS_OAUTH_SCOPES-$DEFAULT_DATABRICKS_OAUTH_SCOPES}"
   if [[ "$ENVIRONMENT" == "shared" ]]; then TEMPLATE="$SCRIPT_DIR/shared.bicep"; else TEMPLATE="$SCRIPT_DIR/main.bicep"; fi
   INSTALL="$CLIENT_NAME-$ENVIRONMENT"
   APP_NAME="dqapp-$ENVIRONMENT"
@@ -208,6 +215,8 @@ PY
 #   middle = relay  : receives, sends onwards  (app stage qa)
 #   last   = listen : receives                 (app stage prod)
 DEFAULT_ENVIRONMENTS="dev,qa,prod"
+DEFAULT_DATABRICKS_MODEL="system.ai.claude-sonnet-5-6"
+DEFAULT_DATABRICKS_OAUTH_SCOPES="sql:restricted-query"
 
 # check_environment_list "dev,test,prod"   (warns and returns 1 if it is not usable)
 check_environment_list() {
@@ -318,9 +327,15 @@ questionnaire() {
 
   if [[ "$ENVIRONMENT" == "shared" ]]; then
     ask LOCATION "Azure region" "eastus2"
-    info "AI Foundry = the LLM that writes DQ rules (used by DEV). You deploy the Claude model in it by hand."
-    while :; do ask DEPLOY_FOUNDRY "Create the AI Foundry account? (yes/no)" "yes"; [[ "$DEPLOY_FOUNDRY" =~ ^(yes|no)$ ]] && break; done
-    [[ "$DEPLOY_FOUNDRY" == "yes" ]] && ask AI_LOCATION "AI Foundry region (one that offers the Claude models)" "eastus2"
+    ask_llm_provider "${LLM_PROVIDER:-azure}"
+    if [[ "$LLM_PROVIDER" == "azure" ]]; then
+      DEPLOY_FOUNDRY="yes"
+      info "An AI Foundry account is created. You deploy the Claude model in it by hand."
+      ask AI_LOCATION "AI Foundry region (one that offers the Claude models)" "eastus2"
+    else
+      DEPLOY_FOUNDRY="no"
+      info "No AI Foundry account: the app uses the Databricks Unity Gateway."
+    fi
 
     step "Environments"
     info "List this client's environments in promotion order, comma-separated."
@@ -430,8 +445,22 @@ ask_shared() {
   print_environment_list "$ENVIRONMENTS"
   print_migration
 
+  # LLM: the default follows the shared install (Foundry there = azure, none = databricks).
+  # OAuth scopes the app requests for Databricks service principal tokens.
+  info "Databricks service principals: OAuth scopes, comma-separated, exactly as assigned in Databricks."
+  ask DATABRICKS_OAUTH_SCOPES "Databricks OAuth scopes" "${DATABRICKS_OAUTH_SCOPES:-$DEFAULT_DATABRICKS_OAUTH_SCOPES}"
+  DATABRICKS_OAUTH_SCOPES=$(echo "$DATABRICKS_OAUTH_SCOPES" | tr -d ' ')
+
+  local def_llm="databricks"; [[ -n "$SHARED_FOUNDRY_ID" ]] && def_llm="azure"
+  ask_llm_provider "$def_llm"
   FOUNDRY_ACCOUNT_ID=""
-  if [[ -n "$SHARED_FOUNDRY_ID" ]]; then
+  if [[ "$LLM_PROVIDER" == "databricks" ]]; then
+    ask DATABRICKS_MODEL "Databricks Unity Gateway model" "${DATABRICKS_MODEL:-$DEFAULT_DATABRICKS_MODEL}"
+    info "Each domain's Databricks identity needs EXECUTE on this model (POST-INSTALL)."
+  elif [[ -z "$SHARED_FOUNDRY_ID" ]]; then
+    warn "The shared install has no AI Foundry account: this environment will have no LLM."
+    warn "Choose databricks, or install shared again with LLM provider azure."
+  else
     local use_ai def_ai="no"; [[ "$APP_ENVIRONMENT" == "dev" ]] && def_ai="yes"
     while :; do ask use_ai "Use AI Foundry (${SHARED_FOUNDRY_ID##*/}) in this environment? (yes/no)" "$def_ai"; [[ "$use_ai" =~ ^(yes|no)$ ]] && break; done
     if [[ "$use_ai" == "yes" ]]; then
@@ -439,6 +468,18 @@ ask_shared() {
       ask FOUNDRY_DEPLOYMENT_NAME "Name of the Claude model deployment in Foundry" "${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
     fi
   fi
+}
+
+# ask_llm_provider DEFAULT — sets LLM_PROVIDER to azure or databricks
+ask_llm_provider() {
+  info "LLM provider = the LLM that writes DQ rules:"
+  info "  azure      : AI Foundry in the shared install (Claude model deployed by hand)"
+  info "  databricks : Databricks Unity Gateway, signed in as each domain's Databricks identity"
+  while :; do
+    ask LLM_PROVIDER "LLM provider (azure/databricks)" "$1"
+    LLM_PROVIDER=$(echo "$LLM_PROVIDER" | tr -d ' ' | tr '[:upper:]' '[:lower:]')
+    [[ "$LLM_PROVIDER" =~ ^(azure|databricks)$ ]] && break
+  done
 }
 
 # Finds the registry and storage account in the shared resource group.
@@ -534,6 +575,7 @@ PY
   SECRET_AZURE_CLIENT="$SECRET_AZURE_CLIENT" SECRET_SERVICENOW="$SECRET_SERVICENOW" SECRET_CERT="$SECRET_CERT" \
   APP_IDENTITY_DEPLOYS="$APP_IDENTITY_DEPLOYS" \
   FOUNDRY_ACCOUNT_ID="$FOUNDRY_ACCOUNT_ID" FOUNDRY_DEPLOYMENT_NAME="$FOUNDRY_DEPLOYMENT_NAME" \
+  LLM_PROVIDER="$LLM_PROVIDER" DATABRICKS_MODEL="$DATABRICKS_MODEL" DATABRICKS_OAUTH_SCOPES="$DATABRICKS_OAUTH_SCOPES" \
   CLIENT_NAME="$CLIENT_NAME" ENVIRONMENT="$ENVIRONMENT" LOCATION="$LOCATION" VNET_MODE="$VNET_MODE" \
   VNET_ADDRESS_PREFIX="${VNET_ADDRESS_PREFIX:-}" EXISTING_VNET_SUBSCRIPTION_ID="${EXISTING_VNET_SUBSCRIPTION_ID:-}" \
   EXISTING_VNET_RG="${EXISTING_VNET_RG:-}" EXISTING_VNET_NAME="${EXISTING_VNET_NAME:-}" \
@@ -583,6 +625,9 @@ p = {
   "appIdentityDeploys": e("APP_IDENTITY_DEPLOYS") == "yes",
   "foundryAccountId": e("FOUNDRY_ACCOUNT_ID"),
   "foundryDeploymentName": e("FOUNDRY_DEPLOYMENT_NAME") or "claude-sonnet-4-6",
+  "llmProvider": e("LLM_PROVIDER") or "azure",
+  "databricksModel": e("DATABRICKS_MODEL") or "system.ai.claude-sonnet-5-6",
+  "databricksOauthScopes": e("DATABRICKS_OAUTH_SCOPES") or "sql:restricted-query",
   "sharedAcrId": e("SHARED_ACR_ID"),
   "migrationRole": e("MIGRATION_ROLE"),
   "migrationStorageAccountId": e("MIGRATION_STORAGE_ACCOUNT_ID") if e("MIGRATION_ROLE") != "none" else "",
@@ -695,7 +740,8 @@ rows = [("App URL", "appUrl"), ("Private IP", "environmentStaticIp"), ("Env doma
         ("Migration role", "migrationRole"), ("Queue storage", "migrationStorageAccountName"),
         ("Storage account", "storageAccountName"), ("Queues", "migrationQueues"),
         ("AI Foundry", "foundryName"), ("Foundry endpoint", "foundryEndpoint"),
-        ("Model deployment", "foundryDeploymentName")]
+        ("Model deployment", "foundryDeploymentName"), ("LLM provider", "llmProvider"),
+        ("Databricks model", "databricksModel")]
 for label, key in rows:
     if o.get(key):
         print(f"  {label:<19}: {o[key]}")
@@ -758,6 +804,13 @@ EOF
 EOF
   [[ -n "$(out foundryName)" ]] && \
     echo "  7. AI Foundry $(out foundryName): the model deployment must be named $(out foundryDeploymentName)."
+  if [[ "$(out llmProvider)" == "databricks" ]]; then
+    cat <<EOF
+  7. Databricks LLM ($(out databricksModel)): grant each domain's Databricks identity
+     (PAT owner or service principal) EXECUTE on the model, plus USE CATALOG on
+     system and USE SCHEMA on system.ai (POST-INSTALL, "Databricks LLM").
+EOF
+  fi
   return 0
 }
 
@@ -798,8 +851,9 @@ cmd_deploy() {
   info "Shared install  : ${SHARED_RESOURCE_GROUP:-?} (registry ${SHARED_ACR_ID##*/})"
   print_environment_list "$ENVIRONMENTS"
   print_migration
-  if [[ -n "$FOUNDRY_ACCOUNT_ID" ]]; then info "AI Foundry      : ${FOUNDRY_ACCOUNT_ID##*/} (model $FOUNDRY_DEPLOYMENT_NAME)"
-  else info "AI Foundry      : not used"; fi
+  if [[ "$LLM_PROVIDER" == "databricks" ]]; then info "LLM             : Databricks Unity Gateway (model $DATABRICKS_MODEL)"
+  elif [[ -n "$FOUNDRY_ACCOUNT_ID" ]]; then info "LLM             : AI Foundry ${FOUNDRY_ACCOUNT_ID##*/} (model $FOUNDRY_DEPLOYMENT_NAME)"
+  else info "LLM             : none (AI Foundry not used)"; fi
   if [[ "$APP_IDENTITY_DEPLOYS" == "yes" ]]; then info "Pipeline access : app identity (AcrPush, Contributor on the app and job)"
   else info "Pipeline access : not granted (APP_IDENTITY_DEPLOYS=no; POST-INSTALL 5a)"; fi
   confirm "Continue?" || die "Aborted."
@@ -832,7 +886,8 @@ cmd_deploy_shared() {
   info "Resource group  : $RESOURCE_GROUP ($LOCATION)"
   info "Creates         : container registry, storage account with one migration queue per environment after the first"
   print_environment_list "$ENVIRONMENTS"
-  [[ "$DEPLOY_FOUNDRY" != "no" ]] && info "                  AI Foundry account in $AI_LOCATION (model deployed by hand)"
+  if [[ "$DEPLOY_FOUNDRY" != "no" ]]; then info "LLM provider    : azure — AI Foundry account in $AI_LOCATION (model deployed by hand)"
+  else info "LLM provider    : databricks — no AI Foundry account"; fi
   confirm "Continue?" || die "Aborted."
 
   PROVIDERS=(Microsoft.ContainerRegistry Microsoft.Storage Microsoft.CognitiveServices)
@@ -937,6 +992,9 @@ env = {"CLIENT_NAME": c, "ENVIRONMENT": env_name, "SUBSCRIPTION_ID": sub, "LOCAT
   "FOUNDRY_ACCOUNT_ID": g("foundryAccountId"),
   "FOUNDRY_DEPLOYMENT_NAME": g("foundryDeploymentName") or "claude-sonnet-4-6",
   "DEPLOY_FOUNDRY": "no" if p.get("deployFoundry") is False else "yes",
+  "LLM_PROVIDER": g("llmProvider") or ("databricks" if p.get("deployFoundry") is False else "azure"),
+  "DATABRICKS_MODEL": g("databricksModel") or "system.ai.claude-sonnet-5-6",
+  "DATABRICKS_OAUTH_SCOPES": g("databricksOauthScopes") or "sql:restricted-query",
   "AI_LOCATION": g("aiLocation") or "eastus2",
   "APP_SETTINGS_FILE": settings, "APP_SECRETS_WRITTEN": "yes"}
 cfg = f"{state}/{install}.env"
