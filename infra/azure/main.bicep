@@ -126,8 +126,8 @@ param foundryDeploymentName string = 'claude-sonnet-4-6'
 param llmProvider string = 'azure'
 @description('Databricks Unity Gateway model (Unity Catalog name), used when llmProvider is databricks')
 param databricksModel string = 'system.ai.claude-sonnet-5-6'
-@description('OAuth scopes for Databricks service principal tokens (app setting DATABRICKS_OAUTH_SCOPES), comma-separated, exactly as assigned to the service principal in Databricks; empty = not set')
-param databricksOauthScopes string = 'sql:restricted-query'
+@description('OAuth scopes for Databricks service principal tokens (app setting DATABRICKS_OAUTH_SCOPES), space-separated, exactly as assigned to the service principal in Databricks; empty = default for the LLM provider')
+param databricksOauthScopes string = ''
 
 // ── Names ───────────────────────────────────────────────────────────────────
 // <client>-<environment> in every name, e.g. psql-dq-acme-dev-x1y2z.
@@ -523,7 +523,11 @@ var foundrySettings = useFoundry
 var llmSettings = union(
   { LLM_PROVIDER: llmProvider },
   llmProvider == 'databricks' ? { MODEL: databricksModel } : {},
-  empty(databricksOauthScopes) ? {} : { DATABRICKS_OAUTH_SCOPES: databricksOauthScopes }
+  {
+    DATABRICKS_OAUTH_SCOPES: !empty(databricksOauthScopes)
+      ? databricksOauthScopes
+      : (llmProvider == 'databricks' ? 'ai-gateway sql:restricted-query' : 'sql:restricted-query')
+  }
 )
 
 var infraSettings = union(queueSettings, foundrySettings, llmSettings, {
