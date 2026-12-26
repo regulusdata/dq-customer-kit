@@ -107,6 +107,15 @@ domain's Databricks identity needs EXECUTE on the model (POST-INSTALL 7).
 
 Answer files from before this question keep AI Foundry (azure).
 
+### Databricks OAuth scopes
+
+Environment installs ask **"Databricks OAuth scopes"** (default
+`sql:restricted-query`) and set the app setting `DATABRICKS_OAUTH_SCOPES`. These
+are the scopes the app requests for Databricks service principal tokens, and
+must match the scopes assigned to the service principal in Databricks
+(comma-separated). New service principals cannot get `all-apis`. PATs and Azure
+service principals do not use this setting.
+
 ### Image pipeline access
 
 Each environment install lets its own app identity run the image pipeline:

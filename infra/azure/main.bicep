@@ -82,6 +82,8 @@ param appCpu string = '0.5'
 param appMemory string = '1Gi'
 param minReplicas int = 0
 param maxReplicas int = 20
+@description('Seconds with no traffic or queued jobs before the app scales to zero (idle sign-out is 15 minutes)')
+param cooldownPeriod int = 1800
 @description('Schedule (UTC cron) of the user/group sync job')
 param userSyncCron string = '0 2 * * *'
 @description('Optional: object ID of a separate DevOps pipeline identity that deploys images')
@@ -124,6 +126,8 @@ param foundryDeploymentName string = 'claude-sonnet-4-6'
 param llmProvider string = 'azure'
 @description('Databricks Unity Gateway model (Unity Catalog name), used when llmProvider is databricks')
 param databricksModel string = 'system.ai.claude-sonnet-5-6'
+@description('OAuth scopes for Databricks service principal tokens (app setting DATABRICKS_OAUTH_SCOPES), comma-separated, exactly as assigned to the service principal in Databricks; empty = not set')
+param databricksOauthScopes string = 'sql:restricted-query'
 
 // ── Names ───────────────────────────────────────────────────────────────────
 // <client>-<environment> in every name, e.g. psql-dq-acme-dev-x1y2z.
@@ -518,7 +522,8 @@ var foundrySettings = useFoundry
   : {}
 var llmSettings = union(
   { LLM_PROVIDER: llmProvider },
-  llmProvider == 'databricks' ? { MODEL: databricksModel } : {}
+  llmProvider == 'databricks' ? { MODEL: databricksModel } : {},
+  empty(databricksOauthScopes) ? {} : { DATABRICKS_OAUTH_SCOPES: databricksOauthScopes }
 )
 
 var infraSettings = union(queueSettings, foundrySettings, llmSettings, {
@@ -602,6 +607,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
       scale: {
         minReplicas: minReplicas
         maxReplicas: maxReplicas
+        cooldownPeriod: cooldownPeriod
         rules: concat([
           {
             // Wake the app for user requests

@@ -31,7 +31,7 @@ a re-run of the install puts back what is in the templates.
 | Container App secrets | Key Vault references to the secrets above, read with the managed identity |
 | Environment variables | Database, identity, tenant, URLs, `ENVIRONMENT`, queue and Foundry settings; the rest from `clients/<client>-<env>.appsettings.json` |
 | Scale rules | `http` (20 concurrent requests per replica); `postgres-queue` (KEDA, starts replicas when DQ jobs are queued); `migration-queue` on QA/PROD (wakes the app when rules arrive) |
-| Replicas | 0 to 20 (`minReplicas`, `maxReplicas` in `main.bicep`) |
+| Replicas | 0 to 20 (`minReplicas`, `maxReplicas` in `main.bicep`); scales to zero after 1800 s with no traffic or queued jobs (`cooldownPeriod`) |
 | Ingress | Port 8000, HTTPS only, reachable on the VNet only, session affinity on |
 | PostgreSQL server parameters | `azure.extensions = PG_CRON`, `shared_preload_libraries = pg_cron,pg_stat_statements`; the server is restarted to load them |
 | Database preparation | Role `app_rls_user`, `BYPASSRLS`, the `pg_cron` extension and its grants: done by the migration job (step 6) |
@@ -236,7 +236,11 @@ The exact GRANT form for a model may differ by workspace: if the last statement
 is refused, give EXECUTE on the model in Catalog Explorer instead.
 
 A missing grant shows in the app as "This domain's Databricks identity is not
-allowed to use model ... (403)". Optional app settings: `LLM_MAX_TOKENS`
+allowed to use model ... (403)". For a Databricks service principal, the
+OAuth scopes the app requests (app setting `DATABRICKS_OAUTH_SCOPES`, asked by
+the install, default `sql:restricted-query`) must also allow the model call:
+if they do not, assign the needed scope to the service principal in
+Databricks and add it to `DATABRICKS_OAUTH_SCOPES` (comma-separated). Optional app settings: `LLM_MAX_TOKENS`
 (reply limit, default 16000), `LLM_PRICE_INPUT_PER_M` / `LLM_PRICE_OUTPUT_PER_M`
 (cost per 1M tokens for cost tracking).
 

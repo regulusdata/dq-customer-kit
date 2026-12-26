@@ -112,7 +112,7 @@ save_config() {
              MIGRATION_ROLE MIGRATION_STORAGE_ACCOUNT_ID \
              ENVIRONMENTS NEXT_ENVIRONMENT APP_ENVIRONMENT \
              APP_IDENTITY_DEPLOYS FOUNDRY_ACCOUNT_ID FOUNDRY_DEPLOYMENT_NAME \
-             DEPLOY_FOUNDRY AI_LOCATION LLM_PROVIDER DATABRICKS_MODEL \
+             DEPLOY_FOUNDRY AI_LOCATION LLM_PROVIDER DATABRICKS_MODEL DATABRICKS_OAUTH_SCOPES \
              APP_SETTINGS_FILE APP_SECRETS_WRITTEN; do
       printf '%s=%q\n' "$v" "${!v:-}"
     done
@@ -150,6 +150,7 @@ load_config() {
     if [[ "$ENVIRONMENT" == "shared" && "$DEPLOY_FOUNDRY" == "no" ]]; then LLM_PROVIDER="databricks"; else LLM_PROVIDER="azure"; fi
   fi
   DATABRICKS_MODEL="${DATABRICKS_MODEL:-$DEFAULT_DATABRICKS_MODEL}"
+  DATABRICKS_OAUTH_SCOPES="${DATABRICKS_OAUTH_SCOPES-$DEFAULT_DATABRICKS_OAUTH_SCOPES}"
   if [[ "$ENVIRONMENT" == "shared" ]]; then TEMPLATE="$SCRIPT_DIR/shared.bicep"; else TEMPLATE="$SCRIPT_DIR/main.bicep"; fi
   INSTALL="$CLIENT_NAME-$ENVIRONMENT"
   APP_NAME="dqapp-$ENVIRONMENT"
@@ -215,6 +216,7 @@ PY
 #   last   = listen : receives                 (app stage prod)
 DEFAULT_ENVIRONMENTS="dev,qa,prod"
 DEFAULT_DATABRICKS_MODEL="system.ai.claude-sonnet-5-6"
+DEFAULT_DATABRICKS_OAUTH_SCOPES="sql:restricted-query"
 
 # check_environment_list "dev,test,prod"   (warns and returns 1 if it is not usable)
 check_environment_list() {
@@ -444,6 +446,11 @@ ask_shared() {
   print_migration
 
   # LLM: the default follows the shared install (Foundry there = azure, none = databricks).
+  # OAuth scopes the app requests for Databricks service principal tokens.
+  info "Databricks service principals: OAuth scopes, comma-separated, exactly as assigned in Databricks."
+  ask DATABRICKS_OAUTH_SCOPES "Databricks OAuth scopes" "${DATABRICKS_OAUTH_SCOPES:-$DEFAULT_DATABRICKS_OAUTH_SCOPES}"
+  DATABRICKS_OAUTH_SCOPES=$(echo "$DATABRICKS_OAUTH_SCOPES" | tr -d ' ')
+
   local def_llm="databricks"; [[ -n "$SHARED_FOUNDRY_ID" ]] && def_llm="azure"
   ask_llm_provider "$def_llm"
   FOUNDRY_ACCOUNT_ID=""
@@ -568,7 +575,7 @@ PY
   SECRET_AZURE_CLIENT="$SECRET_AZURE_CLIENT" SECRET_SERVICENOW="$SECRET_SERVICENOW" SECRET_CERT="$SECRET_CERT" \
   APP_IDENTITY_DEPLOYS="$APP_IDENTITY_DEPLOYS" \
   FOUNDRY_ACCOUNT_ID="$FOUNDRY_ACCOUNT_ID" FOUNDRY_DEPLOYMENT_NAME="$FOUNDRY_DEPLOYMENT_NAME" \
-  LLM_PROVIDER="$LLM_PROVIDER" DATABRICKS_MODEL="$DATABRICKS_MODEL" \
+  LLM_PROVIDER="$LLM_PROVIDER" DATABRICKS_MODEL="$DATABRICKS_MODEL" DATABRICKS_OAUTH_SCOPES="$DATABRICKS_OAUTH_SCOPES" \
   CLIENT_NAME="$CLIENT_NAME" ENVIRONMENT="$ENVIRONMENT" LOCATION="$LOCATION" VNET_MODE="$VNET_MODE" \
   VNET_ADDRESS_PREFIX="${VNET_ADDRESS_PREFIX:-}" EXISTING_VNET_SUBSCRIPTION_ID="${EXISTING_VNET_SUBSCRIPTION_ID:-}" \
   EXISTING_VNET_RG="${EXISTING_VNET_RG:-}" EXISTING_VNET_NAME="${EXISTING_VNET_NAME:-}" \
@@ -620,6 +627,7 @@ p = {
   "foundryDeploymentName": e("FOUNDRY_DEPLOYMENT_NAME") or "claude-sonnet-4-6",
   "llmProvider": e("LLM_PROVIDER") or "azure",
   "databricksModel": e("DATABRICKS_MODEL") or "system.ai.claude-sonnet-5-6",
+  "databricksOauthScopes": e("DATABRICKS_OAUTH_SCOPES") or "sql:restricted-query",
   "sharedAcrId": e("SHARED_ACR_ID"),
   "migrationRole": e("MIGRATION_ROLE"),
   "migrationStorageAccountId": e("MIGRATION_STORAGE_ACCOUNT_ID") if e("MIGRATION_ROLE") != "none" else "",
@@ -986,6 +994,7 @@ env = {"CLIENT_NAME": c, "ENVIRONMENT": env_name, "SUBSCRIPTION_ID": sub, "LOCAT
   "DEPLOY_FOUNDRY": "no" if p.get("deployFoundry") is False else "yes",
   "LLM_PROVIDER": g("llmProvider") or ("databricks" if p.get("deployFoundry") is False else "azure"),
   "DATABRICKS_MODEL": g("databricksModel") or "system.ai.claude-sonnet-5-6",
+  "DATABRICKS_OAUTH_SCOPES": g("databricksOauthScopes") or "sql:restricted-query",
   "AI_LOCATION": g("aiLocation") or "eastus2",
   "APP_SETTINGS_FILE": settings, "APP_SECRETS_WRITTEN": "yes"}
 cfg = f"{state}/{install}.env"
