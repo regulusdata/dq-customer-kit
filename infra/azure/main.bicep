@@ -526,7 +526,7 @@ var llmSettings = union(
   {
     DATABRICKS_OAUTH_SCOPES: !empty(databricksOauthScopes)
       ? databricksOauthScopes
-      : (llmProvider == 'databricks' ? 'ai-gateway sql:restricted-query' : 'sql:restricted-query')
+      : (llmProvider == 'databricks' ? 'ai-gateway sql' : 'sql')
   }
 )
 

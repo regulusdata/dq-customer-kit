@@ -13,6 +13,5 @@
   "_mail": "E-mail notifications (Microsoft 365): the shared mailbox the app sends from. Leave empty until the client's admin has granted the app send rights (POST-INSTALL, E-mail notifications). Not on Microsoft 365: see the SMTP part of that section.",
   "MAIL_SENDER": "",
 
-  "VITE_DATABRICKS_SCOPE": "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default",
   "VITE_ADMIN_ROLES": "Admin"
 }
