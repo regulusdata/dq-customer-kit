@@ -239,7 +239,7 @@ A **Databricks service principal** also needs, besides the grants above:
 
 - the **`ai-gateway`** OAuth scope assigned to it in Databricks, and in the app
   setting `DATABRICKS_OAUTH_SCOPES` (asked by the install, default
-  `ai-gateway sql:restricted-query`, separated by spaces). `ai-gateway:read`
+  `ai-gateway sql`, separated by spaces). `ai-gateway:read`
   cannot call the model.
 - the **Workspace access** entitlement (workspace Settings → Identity and
   access → Service principals → the service principal → Entitlements).
@@ -358,7 +358,29 @@ Microsoft 365 does not accept SMTP with a username and password any more, so
 8b is only for other mail systems (Google Workspace, Zoho, an own mail server,
 SendGrid and so on).
 
-## 9. Check
+## 9. Lineage (optional)
+
+**Observability → Lineage** shows, for an onboarded table, the tables that feed
+it and the tables built from it. It reads Unity Catalog lineage
+(`system.access.table_lineage`) as each domain's registered Databricks identity.
+In every workspace a domain uses:
+
+1. A metastore admin turns on the `access` system schema (once per metastore;
+   it may already be on).
+2. Grant each domain's identity:
+
+```sql
+GRANT USE CATALOG ON CATALOG system TO `<identity>`;
+GRANT USE SCHEMA ON SCHEMA system.access TO `<identity>`;
+GRANT SELECT ON TABLE system.access.table_lineage TO `<identity>`;
+```
+
+Without these the tab shows a "Lineage is not available" message listing
+them; nothing else in the app is affected. Lineage covers work run in
+Databricks (notebooks, jobs, SQL); tables loaded by outside tools such as an
+ADF copy show no upstream tables.
+
+## 10. Check
 
 From a machine on the VNet:
 

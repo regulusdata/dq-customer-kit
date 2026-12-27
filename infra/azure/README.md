@@ -110,8 +110,10 @@ Answer files from before this question keep AI Foundry (azure).
 ### Databricks OAuth scopes
 
 Environment installs ask **"Databricks OAuth scopes"** and set the app setting
-`DATABRICKS_OAUTH_SCOPES`. Default: `ai-gateway sql:restricted-query` with the
-databricks LLM provider, `sql:restricted-query` with azure. These are the scopes
+`DATABRICKS_OAUTH_SCOPES`. Default: `ai-gateway sql` with the databricks LLM
+provider, `sql` with azure (`sql:restricted-query` cannot list SQL warehouses,
+which the app needs). A value given in the client's answer file or environment
+is used as is. These are the scopes
 the app requests for Databricks service principal tokens, separated by spaces,
 and must match the scopes assigned to the service principal in Databricks. New
 service principals cannot get `all-apis`. `ai-gateway:read` is not enough to
@@ -170,7 +172,8 @@ single tenant, no redirect URI yet (the app URL exists only after the install).
      credentials).
 4. **API permissions → Add a permission:**
    - Delegated: Microsoft Graph `openid`, `profile`, `offline_access`
-     (sign-in) and AzureDatabricks `user_impersonation`.
+     (sign-in). No Databricks permission: the app reaches Databricks as
+     each data product's service principal.
    - Application: Microsoft Graph `User.Read.All` and `GroupMember.Read.All`
      (user sync), and *My APIs* → this app → `DQ.Access`.
    - Then **Grant admin consent**. Do not add Azure DevOps or Graph
