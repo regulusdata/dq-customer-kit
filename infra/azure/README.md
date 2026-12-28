@@ -33,7 +33,7 @@ There are two kinds of install, each in its own resource group:
 | Container Apps environment (internal) | Private IP only |
 | Container App `dqapp-<env>` | The DQ application, scales 0–20 |
 | Container Apps job `user-idp-sync-<env>` | Nightly user/group sync |
-| Container Apps job `db-migration-<env>` | On demand: prepares the database roles and `pg_cron`, then runs `migration.py` with the app image |
+| Container Apps job `db-migration-<env>` | On demand: runs `migration.py` with the app image (the database is prepared once by your PostgreSQL admin, POST-INSTALL step 4) |
 | Key Vault (no public access) + private endpoint | Secrets |
 | PostgreSQL Flexible Server 16 (no public access) + private endpoint | Database, Entra ID sign-in, `pg_cron` enabled |
 | Private DNS zones *(optional)* | Name resolution for the app, Key Vault, PostgreSQL, the queue and AI Foundry |
@@ -275,8 +275,9 @@ checks) is in [POST-INSTALL.md](POST-INSTALL.md). In short:
    SECURITY LABEL FOR "pgaadauth" ON ROLE "dataquality_uami_role"
      IS 'aadauth,oid=<identity object ID>,type=service';
    ```
-   followed by your grant scripts for that role. Use the **object (principal)
-   ID**, not the client ID.
+   followed by the database preparation (`app_rls_user`, `BYPASSRLS`,
+   `pg_cron` and grants) in POST-INSTALL, "4. Database role for the app". Use
+   the **object (principal) ID**, not the client ID.
 4. **DevOps service connection:** the install has already given the app
    identity `dataquality_uami_role_<env>` the pipeline rights. Create the
    service connection to it (Azure Resource Manager → **Workload identity
@@ -291,9 +292,8 @@ checks) is in [POST-INSTALL.md](POST-INSTALL.md). In short:
    ./dq-infra.sh migrate clients/<client>-<env>.env
    ```
    This starts the `db-migration-<env>` job with the app's current image and waits for
-   it to finish. Before the migrations it prepares the database: role
-   `app_rls_user`, `BYPASSRLS` for the app role, the `pg_cron` extension and its
-   grants (step 3 must be done first). The image pipeline does not run it; run this
+   it to finish. Step 3, including the database preparation, must be done
+   first. The image pipeline does not run it; run this
    command after each new image.
 
 ## Deploy the Claude model

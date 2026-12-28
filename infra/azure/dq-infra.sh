@@ -958,8 +958,7 @@ cmd_migrate() {
   done
   warn "Migration status: ${status:-unknown} ($exec)"
   info "Logs (may take a few minutes to appear):"
-  info "  az containerapp job logs show -g $RESOURCE_GROUP -n $job --execution $exec --container db-setup"
-  info "  az containerapp job logs show -g $RESOURCE_GROUP -n $job --execution $exec --container $job"
+  info "  az containerapp job logs show -g $RESOURCE_GROUP -n $job --execution $exec --container db-migration"
   info "  or Portal → $RESOURCE_GROUP → $job → Execution history"
   exit 1
 }
