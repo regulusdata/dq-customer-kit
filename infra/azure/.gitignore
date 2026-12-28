@@ -1,4 +1,5 @@
 # Per-client answers and outputs created by dq-infra.sh
+# (kept out of git: they hold this client's install answers; keep them in Cloud Shell storage)
 clients/
 # Compiled templates
 *.json
