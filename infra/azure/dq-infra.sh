@@ -310,7 +310,9 @@ questionnaire() {
   # usually on this machine; if not, the list is read from Azure further on.
   local known_envs="" shared_answers="$STATE_DIR/$CLIENT_NAME-shared.env"
   if [[ -f "$shared_answers" ]]; then
-    known_envs=$(grep '^ENVIRONMENTS=' "$shared_answers" | cut -d= -f2- || true)
+    # Load it as the installer does: answers are saved with printf %q, which
+    # escapes the commas (dev\,qa\,prod), so a raw grep would keep the backslashes.
+    known_envs=$(source "$shared_answers" >/dev/null 2>&1; printf '%s' "${ENVIRONMENTS:-}") || known_envs=""
     known_envs="${known_envs:-$DEFAULT_ENVIRONMENTS}"
   fi
   info "shared = the registry, migration queues and AI Foundry every environment uses (install it first)"
