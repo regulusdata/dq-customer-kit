@@ -715,23 +715,9 @@ resource userSyncJob 'Microsoft.App/jobs@2024-03-01' = {
 // Runs migration.py with the app's image, settings and identity. Not scheduled:
 // start it after each new image (dq-infra.sh migrate, or "Run now" in the portal).
 //
-// First, an init container signs in as the password admin and prepares the
-// roles and pg_cron (safe to repeat). The app role dataquality_uami_role itself
-// must already exist: the client's PostgreSQL admin creates it after the install.
-var dbSetupSql = '''
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_rls_user') THEN
-    CREATE ROLE app_rls_user NOLOGIN;
-  END IF;
-END $$;
-ALTER ROLE dataquality_uami_role BYPASSRLS;
-GRANT app_rls_user TO dataquality_uami_role;
-GRANT CREATE, CONNECT ON DATABASE postgres TO dataquality_uami_role;
-CREATE EXTENSION IF NOT EXISTS pg_cron;
-GRANT USAGE ON SCHEMA cron TO dataquality_uami_role, app_rls_user;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA cron TO dataquality_uami_role;
-GRANT SELECT ON ALL TABLES IN SCHEMA cron TO app_rls_user;
-'''
+// The database must be prepared first, once per environment, by the client's
+// PostgreSQL Entra admin: role dataquality_uami_role, app_rls_user, BYPASSRLS,
+// pg_cron and its grants (POST-INSTALL, step 4).
 
 resource migrationJob 'Microsoft.App/jobs@2024-03-01' = {
   name: names.migrationJob
@@ -758,23 +744,6 @@ resource migrationJob 'Microsoft.App/jobs@2024-03-01' = {
       secrets: appSecretRefs
     }
     template: {
-      initContainers: [
-        {
-          name: 'db-setup'
-          image: 'postgres:16-alpine'
-          command: ['psql']
-          args: ['-v', 'ON_ERROR_STOP=1', '-c', dbSetupSql]
-          resources: { cpu: json('0.25'), memory: '0.5Gi' }
-          env: [
-            { name: 'PGHOST', value: pg.properties.fullyQualifiedDomainName }
-            { name: 'PGPORT', value: '5432' }
-            { name: 'PGDATABASE', value: 'postgres' }
-            { name: 'PGUSER', value: pgAdminLogin }
-            { name: 'PGPASSWORD', secretRef: 'pg-admin-password' }
-            { name: 'PGSSLMODE', value: 'require' }
-          ]
-        }
-      ]
       containers: [
         {
           name: 'db-migration'

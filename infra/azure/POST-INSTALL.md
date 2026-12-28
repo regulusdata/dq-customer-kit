@@ -34,7 +34,7 @@ a re-run of the install puts back what is in the templates.
 | Replicas | 0 to 20 (`minReplicas`, `maxReplicas` in `main.bicep`); scales to zero after 1800 s with no traffic or queued jobs (`cooldownPeriod`) |
 | Ingress | Port 8000, HTTPS only, reachable on the VNet only, session affinity on |
 | PostgreSQL server parameters | `azure.extensions = PG_CRON`, `shared_preload_libraries = pg_cron,pg_stat_statements`; the server is restarted to load them |
-| Database preparation | Role `app_rls_user`, `BYPASSRLS`, the `pg_cron` extension and its grants: done by the migration job (step 6) |
+| Database preparation | Not done by the install: role `app_rls_user`, `BYPASSRLS`, the `pg_cron` extension and its grants are run by your PostgreSQL admin (step 4) |
 
 ## 1. Network and DNS
 
@@ -78,7 +78,7 @@ az keyvault secret set --vault-name <Key Vault> --name <secret name> --value '<v
 | `azure-client-secret` | `AZURE_CLIENT_SECRET` |
 | `servicenow-password` | `SERVICENOW_PASSWORD` |
 | `dq-app-certificate` | `DQ_APP_CERTIFICATE` |
-| `pg-admin-password` | The KEDA scaler and the database setup step; replaced by every install run, do not set by hand |
+| `pg-admin-password` | The KEDA scaler; replaced by every install run, do not set by hand |
 
 Then restart the app so it reads the new values:
 
@@ -106,13 +106,27 @@ SECURITY LABEL FOR "pgaadauth" ON ROLE "dataquality_uami_role"
   IS 'aadauth,oid=<Identity object ID>,type=service';
 
 GRANT CREATE, CONNECT ON DATABASE postgres TO dataquality_uami_role;
+
+-- Database preparation for the migrations (row-level security role, pg_cron)
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_rls_user') THEN
+    CREATE ROLE app_rls_user NOLOGIN;
+  END IF;
+END $$;
+ALTER ROLE dataquality_uami_role BYPASSRLS;
+GRANT app_rls_user TO dataquality_uami_role;
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+GRANT USAGE ON SCHEMA cron TO dataquality_uami_role, app_rls_user;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA cron TO dataquality_uami_role;
+GRANT SELECT ON ALL TABLES IN SCHEMA cron TO app_rls_user;
 ```
 
 - Use the identity's **object ID**, not its client ID.
 - The role name is the same in every environment; each environment links it to
   its own identity.
-- `app_rls_user`, `BYPASSRLS`, `pg_cron` and the `cron` grants are done by the
-  migration job (step 6). Running them by hand as well does no harm.
+- Run all of it **before the first migration** (step 6). Without it the
+  migrations stop with `role "app_rls_user" does not exist` or a missing
+  `pg_cron`. The script is safe to run again.
 
 ## 5. Azure DevOps image pipeline
 
@@ -201,8 +215,8 @@ After the image pipeline has deployed the app (and after every new image):
 ./dq-infra.sh migrate clients/<client>-<env>.env
 ```
 
-It runs the `db-migration-<env>` job with the app's image: first the database
-preparation (as the PostgreSQL admin), then `migration.py` as the app identity.
+It runs the `db-migration-<env>` job with the app's image: `migration.py` as the
+app identity. The database preparation in step 4 must be done first.
 Migrations already applied are skipped.
 
 Alternative: the app's console (Container App → **Console**), then
