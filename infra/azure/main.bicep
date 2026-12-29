@@ -619,7 +619,9 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
             http: { metadata: { concurrentRequests: '20' } }
           }
           {
-            // Start replicas when DQ jobs are queued
+            // One replica per DQ job waiting or running. Counting running jobs keeps
+            // their replicas while they work (with Queued only, a claimed job dropped
+            // out of the count and its replica could be removed mid-job).
             name: 'postgres-queue'
             custom: {
               type: 'postgresql'
@@ -629,7 +631,7 @@ resource app 'Microsoft.App/containerApps@2025-01-01' = {
                 dbName: 'postgres'
                 userName: pgAdminLogin
                 sslmode: 'require'
-                query: 'SELECT count(*) FROM dataquality.monitor WHERE status=\'Queued\''
+                query: 'SELECT count(*) FROM dataquality.monitor WHERE status IN (\'Queued\', \'InProgress\')'
                 targetQueryValue: '1'
                 activationTargetQueryValue: '1'
               }
