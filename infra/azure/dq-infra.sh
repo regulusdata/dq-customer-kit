@@ -140,6 +140,11 @@ load_config() {
   # A shared install from before the environment list keeps dev -> qa -> prod.
   if [[ "$ENVIRONMENT" == "shared" && -z "$ENVIRONMENTS" ]]; then ENVIRONMENTS="$DEFAULT_ENVIRONMENTS"; fi
   APP_IDENTITY_DEPLOYS="${APP_IDENTITY_DEPLOYS:-yes}"
+  # A mistyped schedule fails the whole deployment (InvalidCronExpression).
+  if [[ "$ENVIRONMENT" != "shared" ]] && ! is_cron "${USER_SYNC_CRON:-}"; then
+    warn "USER_SYNC_CRON '${USER_SYNC_CRON:-}' in $CONFIG is not a cron schedule: using 0 2 * * * (daily at 02:00 UTC)."
+    USER_SYNC_CRON="0 2 * * *"
+  fi
   FOUNDRY_ACCOUNT_ID="${FOUNDRY_ACCOUNT_ID:-}"
   FOUNDRY_DEPLOYMENT_NAME="${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
   DEPLOY_FOUNDRY="${DEPLOY_FOUNDRY:-yes}"
@@ -226,6 +231,11 @@ OLD_DATABRICKS_OAUTH_SCOPES=("sql:restricted-query" "ai-gateway sql:restricted-q
 # default_oauth_scopes LLM_PROVIDER
 default_oauth_scopes() {
   if [[ "$1" == "databricks" ]]; then echo "$DEFAULT_DATABRICKS_OAUTH_SCOPES_LLM"; else echo "$DEFAULT_DATABRICKS_OAUTH_SCOPES"; fi
+}
+
+# is_cron "0 2 * * *"   (five fields: minute hour day month weekday)
+is_cron() {
+  [[ "$1" =~ ^[0-9*/,-]+([[:space:]]+[0-9A-Za-z*/,-]+){4}$ ]]
 }
 
 # check_environment_list "dev,test,prod"   (warns and returns 1 if it is not usable)
@@ -419,7 +429,11 @@ questionnaire() {
   # and Reader on the resource group. Opt out with APP_IDENTITY_DEPLOYS=no in the
   # answer file (then grant a pipeline identity yourself, POST-INSTALL 5a).
   APP_IDENTITY_DEPLOYS="yes"
-  ask USER_SYNC_CRON "User/group sync schedule (UTC cron)" "0 2 * * *"
+  while :; do
+    ask USER_SYNC_CRON "User/group sync schedule (UTC cron: minute hour day month weekday)" "0 2 * * *"
+    is_cron "$USER_SYNC_CRON" && break
+    warn "'$USER_SYNC_CRON' is not a cron schedule. Use five fields, e.g. 0 2 * * * (daily at 02:00 UTC), or press Enter."
+  done
 
 
   APP_SETTINGS_FILE="$STATE_DIR/$CLIENT_NAME-$ENVIRONMENT.appsettings.json"
