@@ -587,7 +587,7 @@ write_params() {
   local image; image=$(current_image)
   # The app must run an image from the shared registry.
   if [[ -n "$image" && "$image" != mcr.microsoft.com/k8se/quickstart* ]]; then
-    local login; login=$(az acr show --ids "$SHARED_ACR_ID" --query loginServer -o tsv)
+    local login; login=$(az resource show --ids "$SHARED_ACR_ID" --query properties.loginServer -o tsv)
     if [[ "$image" != "$login/"* ]]; then
       warn "The app runs $image, which is not in the shared registry $login."
       warn "It is replaced by a placeholder; run the DQ image pipeline afterwards."
