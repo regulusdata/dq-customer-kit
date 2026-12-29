@@ -30,7 +30,7 @@ a re-run of the install puts back what is in the templates.
 | Key Vault secrets | `azure-client-secret`, `servicenow-password`, `dq-app-certificate` (asked during the install), `pg-admin-password` (generated) |
 | Container App secrets | Key Vault references to the secrets above, read with the managed identity |
 | Environment variables | Database, identity, tenant, URLs, `ENVIRONMENT`, queue and Foundry settings; the rest from `clients/<client>-<env>.appsettings.json` |
-| Scale rules | `http` (20 concurrent requests per replica); `postgres-queue` (KEDA, starts replicas when DQ jobs are queued); `migration-queue` on QA/PROD (wakes the app when rules arrive) |
+| Scale rules | `http` (20 concurrent requests per replica); `postgres-queue` (KEDA, one replica per DQ job queued or in progress); `migration-queue` on QA/PROD (wakes the app when rules arrive) |
 | Replicas | 0 to 20 (`minReplicas`, `maxReplicas` in `main.bicep`); scales to zero after 1800 s with no traffic or queued jobs (`cooldownPeriod`) |
 | Ingress | Port 8000, HTTPS only, reachable on the VNet only, session affinity on |
 | PostgreSQL server parameters | `azure.extensions = PG_CRON`, `shared_preload_libraries = pg_cron,pg_stat_statements`; the server is restarted to load them |
