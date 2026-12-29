@@ -4,7 +4,6 @@
   "datasource_name": "databricks",
   "environments": "['Dev', 'QA', 'Prod']",
 
-  "AZURE_SERVICE_PRINCIPAL_ID": "<object id of the DQ service principal>",
   "AZURE_ACCOUNT_SCOPE": "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default",
 
   "SERVICENOW_INSTANCE_URL": "https://<instance>.service-now.com",

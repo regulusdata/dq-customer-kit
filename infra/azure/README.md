@@ -189,9 +189,10 @@ Values for the install:
 |---|---|---|
 | Application (client) ID | App registration → Overview | asked by the install (`AZURE_CLIENT_ID`) |
 | Client secret value | step 1 | asked by the install (Key Vault `azure-client-secret`) |
-| Object ID of the **Enterprise application** | Enterprise applications → the app → Overview (not the app registration's object ID) | `AZURE_SERVICE_PRINCIPAL_ID` in `clients/<client>-<env>.appsettings.json`; the app also finds it from the client ID, so this is a fallback |
 
-The tenant ID comes from the subscription you install into.
+The tenant ID comes from the subscription you install into. The app finds its
+Enterprise application (service principal) from the client ID; no object ID is
+needed.
 
 ## Install
 
