@@ -108,6 +108,7 @@ save_config() {
              CREATE_PRIVATE_DNS_ZONES EXTRA_DNS_LINK_VNET_IDS EXISTING_LOG_ANALYTICS_ID \
              PG_ENTRA_ADMIN_TYPE PG_ENTRA_ADMIN_NAME PG_ENTRA_ADMIN_OBJECT_ID \
              APP_REGISTRATION_CLIENT_ID PIPELINE_PRINCIPAL_ID USER_SYNC_CRON \
+             PG_SKU_NAME PG_STORAGE_GB \
              SHARED_SUBSCRIPTION_ID SHARED_RESOURCE_GROUP SHARED_ACR_ID \
              MIGRATION_ROLE MIGRATION_STORAGE_ACCOUNT_ID \
              ENVIRONMENTS NEXT_ENVIRONMENT APP_ENVIRONMENT \
@@ -145,6 +146,9 @@ load_config() {
     warn "USER_SYNC_CRON '${USER_SYNC_CRON:-}' in $CONFIG is not a cron schedule: using 0 2 * * * (daily at 02:00 UTC)."
     USER_SYNC_CRON="0 2 * * *"
   fi
+  # Answer files from before the size question get the default size.
+  PG_SKU_NAME="${PG_SKU_NAME:-$DEFAULT_PG_SKU}"
+  PG_STORAGE_GB="${PG_STORAGE_GB:-$DEFAULT_PG_STORAGE_GB}"
   FOUNDRY_ACCOUNT_ID="${FOUNDRY_ACCOUNT_ID:-}"
   FOUNDRY_DEPLOYMENT_NAME="${FOUNDRY_DEPLOYMENT_NAME:-claude-sonnet-4-6}"
   DEPLOY_FOUNDRY="${DEPLOY_FOUNDRY:-yes}"
@@ -239,6 +243,59 @@ is_cron() {
 }
 
 # check_environment_list "dev,test,prod"   (warns and returns 1 if it is not usable)
+# PostgreSQL size. One default for every environment: General Purpose, 2 vCores,
+# 8 GiB, offered in most regions (Burstable B1ms is often restricted and small).
+DEFAULT_PG_SKU="Standard_D2ds_v5"
+DEFAULT_PG_STORAGE_GB=64
+
+# pg_tier Standard_D2ds_v5 -> GeneralPurpose (B = Burstable, E = Memory Optimized)
+pg_tier() {
+  case "${1#Standard_}" in
+    B*) echo Burstable ;;
+    E*) echo MemoryOptimized ;;
+    *)  echo GeneralPurpose ;;
+  esac
+}
+
+# Before deploying: an existing server keeps at least its current storage
+# (storage never shrinks, and auto-grow may have grown it); a new server needs
+# the region open to PostgreSQL and the size offered there.
+check_postgres() {
+  local current
+  current=$(az postgres flexible-server list -g "$RESOURCE_GROUP" \
+    --query "[0].[sku.name, to_string(storage.storageSizeGb)]" -o tsv 2>/dev/null || true)
+  if [[ -n "$current" ]]; then
+    local cur_sku cur_gb; read -r cur_sku cur_gb <<<"$current"
+    if [[ "$cur_gb" =~ ^[0-9]+$ ]] && (( cur_gb > PG_STORAGE_GB )); then
+      info "PostgreSQL storage is already ${cur_gb} GB (it cannot shrink): keeping ${cur_gb} GB."
+      PG_STORAGE_GB="$cur_gb"; save_config
+    fi
+    [[ "$cur_sku" != "$PG_SKU_NAME" ]] && warn "PostgreSQL will be resized from $cur_sku to $PG_SKU_NAME (a restart of about a minute)."
+    return 0
+  fi
+  local caps; caps=$(mktemp)
+  if ! az postgres flexible-server list-skus --location "$LOCATION" -o json > "$caps" 2>/dev/null; then
+    rm -f "$caps"; warn "Could not read the PostgreSQL sizes offered in $LOCATION; deploying anyway."; return 0
+  fi
+  py "$caps" "$PG_SKU_NAME" "$LOCATION" <<'PY' || { rm -f "$caps"; exit 1; }
+import json, sys
+path, sku, loc = sys.argv[1:4]
+caps = json.load(open(path, encoding="utf-8"))
+if any(c.get("restricted") == "Enabled" for c in caps):
+    sys.exit(f"  This subscription cannot create PostgreSQL servers in {loc} (region restricted).\n"
+             "     Ask Microsoft support for access to the region, or install in another region.")
+offered = sorted({s["name"] for c in caps for e in c.get("supportedServerEditions") or []
+                  for s in e.get("supportedServerSkus") or []})
+if sku not in offered:
+    sys.exit(f"  PostgreSQL size {sku} is not offered in {loc}.\n"
+             f"     Set PG_SKU_NAME in the answer file to one that is, e.g.: "
+             + ", ".join(s for s in ["Standard_D2ds_v5", "Standard_D2ds_v6", "Standard_D2ads_v5", "Standard_B2ms", "Standard_B2s"]
+                        if s in offered))
+PY
+  rm -f "$caps"
+  ok "PostgreSQL $PG_SKU_NAME is offered in $LOCATION"
+}
+
 check_environment_list() {
   local e seen="," envs=()
   IFS=',' read -ra envs <<< "$1"
@@ -421,6 +478,18 @@ questionnaire() {
     PG_ENTRA_ADMIN_OBJECT_ID=$(az ad group show --group "$PG_ENTRA_ADMIN_NAME" --query id -o tsv) || die "Group not found: $PG_ENTRA_ADMIN_NAME"
   fi
   ok "Admin object ID: $PG_ENTRA_ADMIN_OBJECT_ID"
+  info "Size: $DEFAULT_PG_SKU is General Purpose, 2 vCores, 8 GiB. It can be changed later in either direction."
+  info "Storage grows by itself when nearly full, but can never shrink: start small."
+  while :; do
+    ask PG_SKU_NAME "PostgreSQL size" "$DEFAULT_PG_SKU"
+    [[ "$PG_SKU_NAME" =~ ^Standard_[A-Za-z0-9_]+$ ]] && break
+    warn "Use an Azure size name, e.g. $DEFAULT_PG_SKU or Standard_B2ms."
+  done
+  while :; do
+    ask PG_STORAGE_GB "PostgreSQL starting storage in GB (32, 64, 128, 256...)" "$DEFAULT_PG_STORAGE_GB"
+    [[ "$PG_STORAGE_GB" =~ ^(32|64|128|256|512|1024|2048|4096)$ ]] && break
+    warn "Use one of 32, 64, 128, 256, 512, 1024, 2048 or 4096."
+  done
 
   step "Application"
   ask APP_REGISTRATION_CLIENT_ID "Client ID of the Entra app registration for DQ sign-in"
@@ -618,6 +687,7 @@ PY
   PG_ENTRA_ADMIN_TYPE="$PG_ENTRA_ADMIN_TYPE" PG_ENTRA_ADMIN_NAME="$PG_ENTRA_ADMIN_NAME" \
   PG_ENTRA_ADMIN_OBJECT_ID="$PG_ENTRA_ADMIN_OBJECT_ID" APP_REGISTRATION_CLIENT_ID="$APP_REGISTRATION_CLIENT_ID" \
   PIPELINE_PRINCIPAL_ID="${PIPELINE_PRINCIPAL_ID:-}" USER_SYNC_CRON="$USER_SYNC_CRON" \
+  PG_SKU_NAME="$PG_SKU_NAME" PG_SKU_TIER="$(pg_tier "$PG_SKU_NAME")" PG_STORAGE_GB="$PG_STORAGE_GB" \
   SHARED_ACR_ID="$SHARED_ACR_ID" MIGRATION_ROLE="$MIGRATION_ROLE" \
   MIGRATION_STORAGE_ACCOUNT_ID="$MIGRATION_STORAGE_ACCOUNT_ID" \
   NEXT_ENVIRONMENT="$NEXT_ENVIRONMENT" APP_ENVIRONMENT="$APP_ENVIRONMENT" \
@@ -645,6 +715,9 @@ p = {
   "pgEntraAdminObjectId": e("PG_ENTRA_ADMIN_OBJECT_ID"),
   "pgEntraAdminName": e("PG_ENTRA_ADMIN_NAME"),
   "pgEntraAdminType": e("PG_ENTRA_ADMIN_TYPE"),
+  "pgSkuName": e("PG_SKU_NAME"),
+  "pgSkuTier": e("PG_SKU_TIER"),
+  "pgStorageSizeGB": int(e("PG_STORAGE_GB")),
   "appRegistrationClientId": e("APP_REGISTRATION_CLIENT_ID"),
   "appSettings": settings,
   "writeAppSecrets": e("WRITE_APP_SECRETS") == "true",
@@ -869,6 +942,8 @@ cmd_deploy() {
   resolve_migration
   save_config
   check_migration_queue || die "Re-run the shared install so it has a queue for every environment after the first (${ENVIRONMENTS//,/, })."
+  step "Checking PostgreSQL"
+  check_postgres
 
   echo ""
   echo "============================================"
@@ -881,6 +956,7 @@ cmd_deploy() {
   if [[ "$VNET_MODE" == "new" ]]; then info "VNet            : new, $VNET_ADDRESS_PREFIX"
   else info "VNet            : existing $EXISTING_VNET_RG/$EXISTING_VNET_NAME (apps $APPS_SUBNET_PREFIX, pe $PE_SUBNET_PREFIX)"; fi
   info "Private DNS     : $CREATE_PRIVATE_DNS_ZONES"
+  info "PostgreSQL      : $PG_SKU_NAME ($(pg_tier "$PG_SKU_NAME")), ${PG_STORAGE_GB} GB, storage auto-grow"
   info "Shared install  : ${SHARED_RESOURCE_GROUP:-?} (registry ${SHARED_ACR_ID##*/})"
   print_environment_list "$ENVIRONMENTS"
   print_migration
@@ -1013,6 +1089,7 @@ env = {"CLIENT_NAME": c, "ENVIRONMENT": env_name, "SUBSCRIPTION_ID": sub, "LOCAT
   "PG_ENTRA_ADMIN_OBJECT_ID": g("pgEntraAdminObjectId"),
   "APP_REGISTRATION_CLIENT_ID": g("appRegistrationClientId"),
   "PIPELINE_PRINCIPAL_ID": g("pipelinePrincipalId"), "USER_SYNC_CRON": g("userSyncCron"),
+  "PG_SKU_NAME": g("pgSkuName") or "Standard_B1ms", "PG_STORAGE_GB": p.get("pgStorageSizeGB") or 32,
   "SHARED_ACR_ID": g("sharedAcrId"),
   "SHARED_SUBSCRIPTION_ID": g("sharedAcrId").split("/")[2] if g("sharedAcrId") else "",
   "SHARED_RESOURCE_GROUP": g("sharedAcrId").split("/")[4] if g("sharedAcrId") else "",

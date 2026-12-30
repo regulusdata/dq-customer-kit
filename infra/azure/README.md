@@ -35,7 +35,7 @@ There are two kinds of install, each in its own resource group:
 | Container Apps job `user-idp-sync-<env>` | Nightly user/group sync |
 | Container Apps job `db-migration-<env>` | On demand: runs `migration.py` with the app image (the database is prepared once by your PostgreSQL admin, POST-INSTALL step 4) |
 | Key Vault (no public access) + private endpoint | Secrets |
-| PostgreSQL Flexible Server 16 (no public access) + private endpoint | Database, Entra ID sign-in, `pg_cron` enabled |
+| PostgreSQL Flexible Server 16 (no public access) + private endpoint | Database, Entra ID sign-in, `pg_cron` enabled. Size asked per environment (default `Standard_D2ds_v5`: General Purpose, 2 vCores, 8 GiB; 64 GB storage with auto-grow) |
 | Private DNS zones *(optional)* | Name resolution for the app, Key Vault, PostgreSQL, the queue and AI Foundry |
 | Access to the shared install | `AcrPull` on the shared registry; queue access depending on the migration role (below); `Cognitive Services User` on AI Foundry when the environment uses it; private endpoints to the shared storage account and Foundry in this VNet |
 
@@ -151,6 +151,11 @@ instead), then re-run the install.
    asks for its client ID and secret. See
    [Create the app registration](#create-the-app-registration) below.
 4. **PostgreSQL admin:** an Entra user or group that will administer the database.
+   **PostgreSQL region:** the install checks that the subscription may create
+   PostgreSQL servers in the region and that the chosen size is offered there
+   (some regions, such as East US, are often restricted for new servers).
+   Estimated monthly cost per environment:
+   [Azure costs](https://www.pivotfinch.com/docs/administration/azure-costs).
 5. **Claude on AI Foundry** (if used): a paid subscription that may buy
    Marketplace models, and quota for the model in the Foundry region.
 

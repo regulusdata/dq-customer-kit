@@ -61,10 +61,13 @@ param pgEntraAdminObjectId string
 param pgEntraAdminName string
 @allowed(['User', 'Group'])
 param pgEntraAdminType string = 'User'
-param pgSkuName string = 'Standard_B1ms'
-param pgSkuTier string = 'Burstable'
+@description('PostgreSQL compute size. Default: General Purpose, 2 vCores, 8 GiB, offered in most regions. Can be changed later in either direction (short restart).')
+param pgSkuName string = 'Standard_D2ds_v5'
+@allowed(['Burstable', 'GeneralPurpose', 'MemoryOptimized'])
+param pgSkuTier string = 'GeneralPurpose'
 param pgVersion string = '16'
-param pgStorageSizeGB int = 32
+@description('Starting storage in GB. It grows by itself when nearly full (auto-grow) and can never shrink.')
+param pgStorageSizeGB int = 64
 
 // ── Application ─────────────────────────────────────────────────────────────
 @description('Image to run. Re-deploys pass the current image so it is not reset.')
@@ -332,7 +335,7 @@ resource pg 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
     version: pgVersion
     administratorLogin: pgAdminLogin
     administratorLoginPassword: pgAdminPassword
-    storage: { storageSizeGB: pgStorageSizeGB, autoGrow: 'Disabled' }
+    storage: { storageSizeGB: pgStorageSizeGB, autoGrow: 'Enabled' }
     network: { publicNetworkAccess: 'Disabled' }
     authConfig: {
       activeDirectoryAuth: 'Enabled'
